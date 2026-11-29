@@ -28,3 +28,10 @@ Mood, sleep, tiredness items track the true scores (Spearman 0.5-0.6); appetite 
 ~0.8) and psychomotor (0.2-0.3) do not; same pattern for Opus and Qwen. Free-text explanation tagging not done.
 
 ## Item 0: literature first pass — see LITERATURE.md
+
+## Item 5 (rest): explanation citations by shot count — see CITATIONS_BY_SHOTS.md
+Free-text themes and 142-shot citations were already analysed (LLM-Depression/outputs/explanation_analysis/REPORT.md).
+New: across 16/64/142 shots, 36-47% of citations go to the first 10% of the example list (random 10%):
+a strong position (primacy) bias, so cited examples reflect list order more than similarity. Cited-example
+label matches the model's answer more often with more shots (62% → 67% → 83%). (REPORT.md counts 87% at 142
+with a different citation unit.) Caveat for the paper: citations are not evidence of similarity-based reasoning.
