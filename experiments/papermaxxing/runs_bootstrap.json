@@ -1,0 +1,12 @@
+[
+ {"name": "Qwen3.8 142-shot + explanation (MN5, bf16)", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-manyshot-explain/outputs/qwen_manyshot_explain/full_daic"},
+ {"name": "Qwen3.8 142-shot + explanation (4090, Q4)", "dir": "/home/emre/Projects/AudioLLM/LLM-Depression/output_model/qwen_manyshot_4090_q4/full_daic"},
+ {"name": "Qwen3.8 zero-shot PHQ-8 items, raw total", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-manyshot-explain/outputs/qwen_manyshot_explain/phq8_test"},
+ {"name": "Opus 142-shot, advisor prompt (v3)", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-daic-claude-advisor-prompt/outputs/daic_fulltext_claude_advisor_manyshot_effmedium"},
+ {"name": "Opus 142-shot, v2 prompt", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-daic-claude-advisor-prompt/outputs/daic_fulltext_claude_v2_manyshot_effmedium"},
+ {"name": "Opus zero-shot, advisor prompt (v3)", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-daic-claude-advisor-prompt/outputs/daic_fulltext_claude_advisor_zeroshot_effmedium"},
+ {"name": "Opus zero-shot, original (v1)", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-daic-claude-advisor-prompt/outputs/daic_fulltext_claude_zeroshot_effmedium"},
+ {"name": "Opus zero-shot PHQ-8 items v4, raw total (run 1)", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-daic-claude-advisor-prompt/outputs/daic_fulltext_claude_zs_v4_effmedium"},
+ {"name": "Opus zero-shot PHQ-8 items v4, calibrated (run 1)", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-daic-claude-advisor-prompt/outputs/daic_fulltext_claude_zs_v4_effmedium", "kind": "v4_calibrated", "calibration": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-daic-claude-advisor-prompt/outputs/daic_v4_calibration.json"},
+ {"name": "Opus zero-shot v5 (history is not evidence)", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-daic-claude-advisor-prompt/outputs/daic_fulltext_claude_zs_v5_effmedium"}
+]
