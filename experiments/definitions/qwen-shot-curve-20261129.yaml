@@ -1,0 +1,44 @@
+schema_version: audiollm.experiment_group.v1
+group_id: qwen-shot-curve-20261129
+title: Qwen3.8-27B DAIC shot-count curve with explanation (zero-shot twin, 16, 64 shots; 142 = PR 331)
+research_question: >-
+  Papermaxxing items 2 and 4 (paper scope: many-shot + explanation). For the same
+  model, prompt and answer format, how much do the labelled examples add? Qwen3.8
+  142-shot + explanation reached macro-F1 0.816 on the DAIC official test (PR 331);
+  Opus showed no many-shot gain (0.743 many-shot vs 0.763 zero-shot).
+dataset: >-
+  DAIC-WOZ text, reference manifest sha256 8d96abc2..., full participant transcripts,
+  47 official test subjects.
+baseline: >-
+  Qwen3.8 142-shot v3_advisor run of PR 331 (0.816 / 0.765 / 0.858), same code path.
+treatment: >-
+  run_qwen_manyshot_explain.py --dataset daic --prompt v3_advisor --n-shots N for
+  N in {0, 16, 64}. N = the first N shots of the same fixed order (shot seed 0), so
+  the shot sets are nested. N = 0 uses system_prompt_zeroshot: the v3 text with only
+  the example parts removed ("Explain your answer."). Greedy, thinking off, 768 new
+  tokens; INVALID = wrong. 1 node x 2 H100, acc_debug 2 h chain.
+expected_seeds:
+  - 0
+expected_folds:
+  - 0
+primary_metric:
+  namespace: headline/binary_strict
+  name: macro_f1
+  backend: qwen38_manyshot_generated_label
+  aggregation: subject_level
+  evaluation_view: full_transcript_subject
+comparison_rule: >-
+  Pre-registered before any result: report macro-F1, positive-F1, UAR and the
+  confusion matrix per N with paired bootstrap 95% CIs (subjects resampled,
+  10000 draws) of 142-shot minus N. "Many-shot helps" only if the 142 vs 0 paired
+  CI excludes 0; otherwise report as no clear gain. No prompt changes after
+  seeing results; shot points fixed at 0/16/64/142.
+exclusions:
+  - lora_training
+  - english_translation_routes
+  - extra_seeds
+  - prompt_tuning_on_test_results
+  - paper_or_prism_edits
+  - turkish
+github_issue: null
+github_pr: null
