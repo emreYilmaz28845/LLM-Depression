@@ -371,3 +371,31 @@ def test_zeroshot_phq8_uses_claude_v4_prompt_and_item_scores(tmp_path, monkeypat
     assert {t["target"]["split"] for t in tr} == {"train", "val"} and len(tr) == 8
     with pytest.raises(ValueError, match="traindev needs the zero-shot"):
         mod.build_tasks("daic", mod.load_subjects("daic", manifest), 0, "v3_advisor", "traindev")
+
+
+# --------------------------------------------------------------------------- shot-count curve (papermaxxing)
+
+
+def test_n_shots_takes_a_prefix_of_the_same_fixed_order():
+    subs = _subjects(20, lambda i: "test" if i < 5 else ("train" if i < 15 else "val"))
+    full = mod.build_tasks("daic", subs, shot_seed=0)
+    for n in (0, 4, 15):
+        tasks = mod.build_tasks("daic", subs, shot_seed=0, n_shots=n)
+        assert [s["subject_id"] for s in tasks[0]["shots"]] == [s["subject_id"] for s in full[0]["shots"][:n]]
+        assert all(t["shots"] == tasks[0]["shots"] for t in tasks)
+    with pytest.raises(ValueError):
+        mod.build_tasks("daic", subs, shot_seed=0, n_shots=16)
+    with pytest.raises(ValueError):
+        mod.build_tasks("turkish", _subjects(6), shot_seed=0, n_shots=2)
+
+
+def test_zero_shot_twin_prompt_drops_only_the_example_parts():
+    zs, ms = pv.system_prompt_zeroshot("daic"), pv.system_prompt("daic")
+    assert "example" not in zs.lower() and "Explain your answer." in zs
+    assert "PHQ-8 >= 10" in zs and zs.index('"explanation"') < zs.index('"label"')
+    assert ms.split("\n\n")[0] == zs.split("\n\n")[0]  # same study + dataset context
+    assert pv.system_with_shots("daic", []) == zs
+    sysp, user = mod.prompt_texts("daic", {"shots": [], "target": {"text": "t"}})
+    assert sysp == zs and user.startswith("### Participant (classify this one)")
+    sysp, user = mod.prompt_texts("daic", {"shots": [{"text": "a", "label": 1}], "target": {"text": "t"}})
+    assert sysp.startswith(ms) and user.startswith("### Final participant")

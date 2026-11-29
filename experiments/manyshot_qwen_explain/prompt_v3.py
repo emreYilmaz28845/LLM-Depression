@@ -48,6 +48,20 @@ def system_prompt(dataset: str) -> str:
     )
 
 
+def system_prompt_zeroshot(dataset: str) -> str:
+    """Zero-shot twin of ``system_prompt`` (papermaxxing, 2026-11-29): the same text with only the parts about
+    examples removed, so the advisor sentence becomes "Explain your answer." (as Claude zeroshot_advisor).
+    Isolates what the labelled examples add for the same model, prompt and answer format."""
+    return (
+        "You are assisting a research study on depression screening from interview transcripts. "
+        + DATASET_CONTEXT[dataset] + "\n\n"
+        "Classify the participant whose transcript follows.\n\n"
+        "Explain your answer.\n\n"
+        "Answer with exactly one JSON object and nothing else, with the explanation first:\n"
+        '{"explanation": "<3-6 sentences>", "label": "Depressed" or "Non-depressed"}'
+    )
+
+
 def shot_block(shots: list[dict]) -> str:
     parts = ["LABELLED EXAMPLES"]
     for i, s in enumerate(shots, 1):
@@ -56,11 +70,14 @@ def shot_block(shots: list[dict]) -> str:
 
 
 def system_with_shots(dataset: str, shots: list[dict]) -> str:
+    if not shots:
+        return system_prompt_zeroshot(dataset)
     return system_prompt(dataset) + "\n\n" + shot_block(shots)
 
 
-def target_block(target: dict) -> str:
-    return ("### Final participant (classify this one)\nTranscript:\n" + target["text"]
+def target_block(target: dict, zero_shot: bool = False) -> str:
+    head = "### Participant (classify this one)" if zero_shot else "### Final participant (classify this one)"
+    return (head + "\nTranscript:\n" + target["text"]
             + "\n\nReturn the JSON object now.")
 
 

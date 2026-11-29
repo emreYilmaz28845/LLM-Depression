@@ -50,7 +50,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from experiments.manyshot_claude import run_claude_manyshot as claude_prompts  # noqa: E402
 from experiments.manyshot_qwen_explain.prompt_v3 import (  # noqa: E402
     LABEL_TEXT, LABEL_VALUE_START, PROMPT_VERSION, cited_examples, parse_answer, system_prompt,
-    system_with_shots, target_block,
+    system_prompt_zeroshot, system_with_shots, target_block,
 )
 
 # Prompts: v3_advisor = many-shot with explanation (this module's main protocol). zeroshot_phq8 = the
@@ -146,7 +146,7 @@ def load_subjects(dataset: str, manifest: Path) -> dict[str, dict]:
 
 
 def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt: str = "v3_advisor",
-                targets_split: str = "test") -> list[dict]:
+                targets_split: str = "test", n_shots: int | None = None) -> list[dict]:
     """One task per target: its shots (fixed global order) and nothing of the target among them."""
     if prompt == "zeroshot_phq8":
         if dataset != "daic":
@@ -160,10 +160,16 @@ def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt:
         shots = sorted((s for s in subjects.values() if s["split"] in DAIC_SHOT_SPLITS),
                        key=lambda s: s["subject_id"])
         random.Random(shot_seed).shuffle(shots)
+        if n_shots is not None:  # shot-count curve: the first n of the same fixed order (nested sets)
+            if not 0 <= n_shots <= len(shots):
+                raise ValueError(f"--n-shots must be in 0..{len(shots)}.")
+            shots = shots[:n_shots]
         targets = sorted((s for s in subjects.values() if s["split"] == DAIC_EVAL_SPLIT),
                          key=lambda s: int(s["subject_id"]))
         tasks = [{"target": t, "shots": shots} for t in targets]
     else:
+        if n_shots is not None:
+            raise ValueError("--n-shots is DAIC only.")
         order = sorted(subjects.values(), key=lambda s: s["subject_id"])
         random.Random(shot_seed).shuffle(order)
         targets = sorted(subjects.values(), key=lambda s: s["subject_id"])
@@ -208,7 +214,7 @@ def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[
     if prompt == "zeroshot_phq8":
         return (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4,
                 claude_prompts.target_block(task["target"], zero_shot=True))
-    return system_with_shots(dataset, task["shots"]), target_block(task["target"])
+    return system_with_shots(dataset, task["shots"]), target_block(task["target"], zero_shot=not task["shots"])
 
 
 def plan(dataset: str, tasks: list[dict], renderer: Renderer, prompt: str = "v3_advisor") -> list[dict]:
@@ -381,6 +387,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="Tests only: skip the reference manifest hash check (never reportable).")
     p.add_argument("--shot-seed", type=int, default=0)
     p.add_argument("--prompt", choices=PROMPTS, default="v3_advisor")
+    p.add_argument("--n-shots", type=int, default=None,
+                   help="DAIC v3_advisor only: use the first N shots of the fixed order (0 = zero-shot twin "
+                        "prompt). Default: all 142.")
     p.add_argument("--targets", choices=("test", "traindev"), default="test",
                    help="traindev: score the 142 official train+dev subjects (zeroshot_phq8 only, for calibration).")
     p.add_argument("--max-new-tokens", type=int, default=768)
@@ -435,9 +444,13 @@ def main(argv=None, generator_factory=None) -> None:
         raise SystemExit(f"Manifest sha256 {manifest_sha[:12]} is not the {args.dataset} reference "
                          f"({REFERENCE_MANIFEST_SHA256[args.dataset][:12]}).")
     subjects = load_subjects(args.dataset, args.manifest)
-    tasks = build_tasks(args.dataset, subjects, args.shot_seed, args.prompt, args.targets)
+    if args.n_shots is not None and args.prompt != "v3_advisor":
+        raise SystemExit("--n-shots needs --prompt v3_advisor.")
+    tasks = build_tasks(args.dataset, subjects, args.shot_seed, args.prompt, args.targets, args.n_shots)
     zs_phq8 = args.prompt == "zeroshot_phq8"
-    sys_text = claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else system_prompt(args.dataset)
+    zs_v3 = args.n_shots == 0
+    sys_text = (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else
+                system_prompt_zeroshot(args.dataset) if zs_v3 else system_prompt(args.dataset))
     if args.limit:
         tasks = tasks[:args.limit]
 
@@ -467,9 +480,13 @@ def main(argv=None, generator_factory=None) -> None:
             "dataset": args.dataset,
             "protocol": (f"zero-shot PHQ-8 item scores (label = sum >= 10), official {args.targets} subjects"
                          if zs_phq8 else
-                         "official train+dev shots (fixed order), official test targets" if args.dataset == "daic"
+                         ("official train+dev shots (fixed order), official test targets" if args.n_shots is None
+                          else f"first {args.n_shots} official train+dev shots (fixed order), official test targets")
+                         if args.dataset == "daic"
                          else "LOPO: each participant classified after the other 119"),
-            "prompt_version": "claude_zeroshot_v4" if zs_phq8 else PROMPT_VERSION, "system_prompt": sys_text,
+            "prompt_version": ("claude_zeroshot_v4" if zs_phq8 else f"{PROMPT_VERSION}_zeroshot" if zs_v3
+                               else PROMPT_VERSION), "system_prompt": sys_text, "n_shots_arg": args.n_shots,
+            "shot_label_counts": {LABEL_TEXT[k]: sum(s["label"] == k for s in tasks[0]["shots"]) for k in (1, 0)},
             "system_prompt_sha256": sha256_text(sys_text), "targets": args.targets,
             "manifest": str(args.manifest.resolve()), "manifest_sha256": manifest_sha,
             "manifest_is_reference": manifest_sha == REFERENCE_MANIFEST_SHA256[args.dataset],
