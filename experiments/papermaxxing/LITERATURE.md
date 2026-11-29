@@ -34,8 +34,25 @@ mental health, and is explaining LLM depression decisions an open problem? First
 - **Risk:** SIGDIAL 2024 reports limited benefit from long context on DAIC-WOZ; Opus shows no many-shot
   gain in our runs. The paper's claim must follow the shot-curve result, not assume a gain.
 
+## Full-text check (2026-11-29, 5 closest papers)
+
+| Paper | Data / eval | LLMs | Max shots | Shot effect on depression | Explanation |
+|---|---|---|---|---|---|
+| Feng et al., SIGDIAL 2024, "Affect Recognition in Conversations Using LLMs" | DAIC-WOZ dev + test, PHQ-8 ≥ 10, F1 | GPT-3.5, GPT-4, LLaMA-7B/3-8B, Alpaca | 3 full dialogues **per class** (6 total) | GPT-4 test F1 59.3 (0) / 55.6 (1) / 58.5 (3): no gain; small models collapse to 0.0 | none |
+| Chen et al., NAACL 2024 (SEGA) | DAIC-WOZ **dev** set, macro-F1 | GPT-3.5, GPT-4 (baselines) | 2 (1 control + 1 depressed) | GPT-4 79.39 → 82.14; GPT-3.5 57.27 → 67.49 | none |
+| Junias, Kini, Chaspari, IEEE BHI 2025 (arXiv 2509.25795) | DAIC-WOZ, held-out set, balanced acc., 20 trials | GPT-4o-mini | 5 conversations | flat 1→3, drops at 5 (e.g. male BA .70 → .63) | none (label only) |
+| Zheng et al., arXiv 2501.16106 (2025), DAIC-Explain / PhqCoT | DAIC-WOZ test 47, macro-F1 | GPT-4o, Claude-3.5, Gemini-1.5 | 4 | mixed: GPT-4o zero-shot PhqCoT 72.99 ≥ its few-shot (~67-71); others gain | PHQ-8 item scoring + summary; psychiatrist reader study |
+| Yuan et al., npj Digit Med 2026 (PMC13631235) | Phone digital phenotyping, not interviews | Llama-3.1-8B, Mistral-7B, Qwen3-8B, Gemma-3-4B | 25 | few-shot beats classical baselines | none |
+
+**Verdict after full text:** the largest DAIC-WOZ in-context setting found is 6 full dialogues (SIGDIAL 2024).
+Our 142 full transcripts (~250k tokens) are ~24× more; no depression study at this scale was found.
+Consistent prior: on DAIC, more shots do not reliably raise accuracy (SIGDIAL GPT-4, BHI 2025, PhqCoT GPT-4o),
+which matches our 0/16/64/142 curve. Few-shot gains reported elsewhere (NAACL 2024) are on the dev set with 2 shots.
+None of these papers ties explanations to cited labelled examples; PhqCoT is the closest explanation baseline
+(PHQ-8 items), comparable to our zero-shot v4 item scoring.
+
 ## To do
-- Read full texts of SIGDIAL 2024, NAACL 2024, 2501.16106, 2509.25795, PMC13631235; fill shot counts/metrics.
+- [done 2026-11-29] Full texts of the 5 closest papers (table above).
 - Extended search: E-DAIC / CLPsych / Reddit depression with long-context ICL; 2026 venues.
 
 Sources: https://proceedings.neurips.cc/paper_files/paper/2024/file/8cb564df771e9eacbfe9d72bd46a24a9-Paper-Conference.pdf ·
