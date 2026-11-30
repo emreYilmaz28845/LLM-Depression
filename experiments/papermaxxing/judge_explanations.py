@@ -37,6 +37,17 @@ SYSTEM = (
     "\"reason\": \"one sentence\"}"
 )
 CRITERIA = ("grounding", "clinical_relevance", "specificity", "coherence", "unsupported_claims")
+# --show-cited: the judge also sees the transcript + label of every example an explanation cites.
+SYSTEM_CITED = (SYSTEM.replace(
+    "you cannot see those examples, so neither reward nor penalise such references, and judge only what can be "
+    "checked against the transcript.",
+    "the transcripts and labels of exactly the examples each explanation cites are given to you, so check those "
+    "references too.")
+    .replace("Do not judge which label is correct.",
+             "Also score citation_validity 1-5 = are the cited examples really similar to this participant in the way "
+             "the explanation claims, and relevant to the decision (use 0 if the explanation cites no example). "
+             "Do not judge which label is correct.")
+    .replace('\"unsupported_claims\": n}', '\"unsupported_claims\": n, \"citation_validity\": n}'))
 
 
 def load_runs(spec):
@@ -60,10 +71,10 @@ def transcripts(manifest, want):
     return out
 
 
-def call(prompt, model, effort, timeout=600):
+def call(prompt, model, effort, system, timeout=900):
     with tempfile.TemporaryDirectory() as cwd:
         sf = Path(cwd) / "system.txt"
-        sf.write_text(SYSTEM)
+        sf.write_text(system)
         cmd = ["claude", "-p", "--model", model, "--effort", effort, "--output-format", "json",
                "--system-prompt-file", str(sf), "--tools", "", "--strict-mcp-config",
                "--setting-sources", "local", "--no-session-persistence"]
@@ -77,11 +88,11 @@ def call(prompt, model, effort, timeout=600):
     return out["result"]
 
 
-def parse(text):
+def parse(text, crit):
     m = re.search(r"\{.*\}", text, re.S)
     obj = json.loads(m.group(0))
     for side in ("A", "B"):
-        for k in CRITERIA:
+        for k in crit:
             obj[side][k] = int(obj[side][k])
     if obj["preferred"] not in ("A", "B", "tie"):
         raise ValueError(obj["preferred"])
@@ -97,17 +108,25 @@ def main():
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--effort", default="medium")
     ap.add_argument("--i-confirm-daic-transfer-approved", action="store_true")
+    ap.add_argument("--show-cited", action="store_true", help="give the judge the cited examples' transcripts")
     a = ap.parse_args()
     if not a.i_confirm_daic_transfer_approved:
         sys.exit("Refusing to send DAIC transcripts without --i-confirm-daic-transfer-approved.")
     na, ra = load_runs(a.run_a)
     nb, rb = load_runs(a.run_b)
     subs = sorted(set(ra) & set(rb))
-    tx = transcripts(a.manifest, set(subs))
+    cited = {c["subject_id"] for r in (ra, rb) for s in subs for c in (r[s].get("cited_examples") or [])
+             if c.get("subject_id")} if a.show_cited else set()
+    if cited & set(subs):
+        raise ValueError("a cited example is a test subject")
+    tx = transcripts(a.manifest, set(subs) | cited)
+    system = SYSTEM_CITED if a.show_cited else SYSTEM
+    crit = CRITERIA + (("citation_validity",) if a.show_cited else ())
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "judge_info.json").write_text(json.dumps(
         {"run_a": a.run_a, "run_b": a.run_b, "model": a.model, "effort": a.effort, "n_subjects": len(subs),
-         "system_prompt": SYSTEM, "design": "blind, both orders, gold label hidden"}, indent=1))
+         "system_prompt": system, "show_cited": a.show_cited, "n_cited_examples": len(cited),
+         "design": "blind, both orders, gold label hidden"}, indent=1))
     path = a.out / "judgements.jsonl"
     done = set()
     if path.exists():
@@ -123,9 +142,15 @@ def main():
                 prompt = (f"## Participant transcript\n\n{tx[s]}\n\n"
                           f"## Explanation A (argues: {first['pred_text']})\n\n{first['explanation']}\n\n"
                           f"## Explanation B (argues: {second['pred_text']})\n\n{second['explanation']}\n")
+                if a.show_cited:
+                    for tag, r in (("A", first), ("B", second)):
+                        cs = r.get("cited_examples") or []
+                        prompt += f"\n## Examples cited by Explanation {tag}\n\n" + (
+                            "\n\n".join(f"### Example {c['number']} (label: {c['label']})\n\n{tx[c['subject_id']]}"
+                                         for c in cs if c.get("subject_id")) or "(none)") + "\n"
                 for attempt in range(3):
                     try:
-                        obj = parse(call(prompt, a.model, a.effort))
+                        obj = parse(call(prompt, a.model, a.effort, system), crit)
                         break
                     except Exception as e:  # noqa: BLE001
                         print(f"{s} {order} attempt {attempt}: {e}", file=sys.stderr)

@@ -11,7 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import binomtest, wilcoxon
+from scipy.stats import binomtest, spearmanr, wilcoxon
 
 CRITERIA = ("grounding", "clinical_relevance", "specificity", "coherence", "unsupported_claims")
 ap = argparse.ArgumentParser()
@@ -49,11 +49,34 @@ for d in a.dirs:
             f"Preferred in both orders: **{rb} {wins[rb]}**, {ra} {wins[ra]}, tie/split {ties}; sign test p {pf(p)}. "
             f"Both orders agreed on {agree}/{len(subs)} subjects.\n",
             f"| Criterion | {ra} | {rb} | diff ({rb} − {ra}) | Wilcoxon p |", "|---|---|---|---|---|"]
+    if info.get("show_cited"):
+        out.insert(len(out) - 2, "Judge also saw the transcripts + labels of the cited examples.\n")
     for k in CRITERIA:
         va = np.array([np.mean([by[s][o]["scores"][ra][k] for o in ("ab", "ba")]) for s in subs])
         vb = np.array([np.mean([by[s][o]["scores"][rb][k] for o in ("ab", "ba")]) for s in subs])
         wp = float(wilcoxon(va, vb).pvalue) if np.any(vb - va) else None
         out.append(f"| {k} | {va.mean():.2f} | {vb.mean():.2f} | {vb.mean() - va.mean():+.2f} | {pf(wp)} |")
+    if info.get("show_cited"):
+        resp = {}
+        for spec in (info["run_a"], info["run_b"]):
+            nm, dd = spec.split("=", 1)
+            resp[nm] = {json.loads(x)["subject_id"]: json.loads(x) for x in
+                        (Path(dd) / "responses.jsonl").read_text().splitlines() if x.strip()}
+        for nm in (ra, rb):
+            vals, pos = [], []
+            for s in subs:
+                cs = resp[nm][s].get("cited_examples") or []
+                if not cs:
+                    continue
+                v = np.mean([by[s][o]["scores"][nm]["citation_validity"] for o in ("ab", "ba")])
+                vals.append(v)
+                pos.append(np.mean([c["number"] for c in cs]))
+            if vals:
+                rho, rp = spearmanr(pos, vals) if len(set(pos)) > 1 else (float("nan"), None)
+                hist = np.histogram(vals, bins=[0.5, 1.5, 2.5, 3.5, 4.5, 5.5])[0].tolist()
+                out.append(f"\nCitation validity ({nm}, {len(vals)} answers that cite): mean {np.mean(vals):.2f}, "
+                           f"share <= 2 (not really similar) {np.mean(np.array(vals) <= 2):.0%}, distribution 1-5 {hist}; "
+                           f"Spearman with mean cited list position {rho:+.2f} (p {pf(rp)}).")
     out.append("")
 a.out.write_text("\n".join(out) + "\n")
 print("\n".join(out))
