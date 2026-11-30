@@ -385,8 +385,19 @@ def test_n_shots_takes_a_prefix_of_the_same_fixed_order():
         assert all(t["shots"] == tasks[0]["shots"] for t in tasks)
     with pytest.raises(ValueError):
         mod.build_tasks("daic", subs, shot_seed=0, n_shots=16)
+
+
+def test_turkish_n_shots_is_a_lopo_prefix_without_the_target():
+    subs = _subjects(8)
+    full = mod.build_tasks("turkish", subs, shot_seed=0)
+    for n in (0, 1, 3, 7):
+        tasks = mod.build_tasks("turkish", subs, shot_seed=0, n_shots=n)
+        for t, f in zip(tasks, full):
+            assert t["target"] == f["target"] and t["shots"] == f["shots"][:n]
+            assert t["target"]["subject_id"] not in {s["subject_id"] for s in t["shots"]}
+            assert len(t["shots"]) == n
     with pytest.raises(ValueError):
-        mod.build_tasks("turkish", _subjects(6), shot_seed=0, n_shots=2)
+        mod.build_tasks("turkish", subs, shot_seed=0, n_shots=8)
 
 
 def test_zero_shot_twin_prompt_drops_only_the_example_parts():

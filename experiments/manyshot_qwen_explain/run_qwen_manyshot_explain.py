@@ -168,13 +168,16 @@ def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt:
                          key=lambda s: int(s["subject_id"]))
         tasks = [{"target": t, "shots": shots} for t in targets]
     else:
-        if n_shots is not None:
-            raise ValueError("--n-shots is DAIC only.")
         order = sorted(subjects.values(), key=lambda s: s["subject_id"])
         random.Random(shot_seed).shuffle(order)
         targets = sorted(subjects.values(), key=lambda s: s["subject_id"])
         tasks = [{"target": t, "shots": [s for s in order if s["subject_id"] != t["subject_id"]]}
                  for t in targets]
+        if n_shots is not None:  # LOPO shot-count curve: first n of the same fixed order, target removed
+            if not 0 <= n_shots <= len(order) - 1:
+                raise ValueError(f"--n-shots must be in 0..{len(order) - 1}.")
+            for task in tasks:
+                task["shots"] = task["shots"][:n_shots]
     for task in tasks:
         ids = {s["subject_id"] for s in task["shots"]}
         if task["target"]["subject_id"] in ids:
@@ -388,8 +391,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--shot-seed", type=int, default=0)
     p.add_argument("--prompt", choices=PROMPTS, default="v3_advisor")
     p.add_argument("--n-shots", type=int, default=None,
-                   help="DAIC v3_advisor only: use the first N shots of the fixed order (0 = zero-shot twin "
-                        "prompt). Default: all 142.")
+                   help="v3_advisor only: use the first N shots of the fixed order (0 = zero-shot twin prompt). "
+                        "DAIC: same N shots for every test subject (default all 142). Turkish LOPO: the first N of "
+                        "the fixed order with the target removed (default all 119).")
     p.add_argument("--targets", choices=("test", "traindev"), default="test",
                    help="traindev: score the 142 official train+dev subjects (zeroshot_phq8 only, for calibration).")
     p.add_argument("--max-new-tokens", type=int, default=768)
@@ -483,7 +487,9 @@ def main(argv=None, generator_factory=None) -> None:
                          ("official train+dev shots (fixed order), official test targets" if args.n_shots is None
                           else f"first {args.n_shots} official train+dev shots (fixed order), official test targets")
                          if args.dataset == "daic"
-                         else "LOPO: each participant classified after the other 119"),
+                         else ("LOPO: each participant classified after the other 119" if args.n_shots is None
+                               else f"LOPO: each participant classified after the first {args.n_shots} of the other "
+                                    "119 (fixed order, target removed)")),
             "prompt_version": ("claude_zeroshot_v4" if zs_phq8 else f"{PROMPT_VERSION}_zeroshot" if zs_v3
                                else PROMPT_VERSION), "system_prompt": sys_text, "n_shots_arg": args.n_shots,
             "shot_label_counts": {LABEL_TEXT[k]: sum(s["label"] == k for s in tasks[0]["shots"]) for k in (1, 0)},
