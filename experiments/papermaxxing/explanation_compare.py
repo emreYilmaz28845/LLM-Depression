@@ -60,6 +60,7 @@ def wil(a, b):
 ap = argparse.ArgumentParser()
 ap.add_argument("runs", nargs="+")
 ap.add_argument("--base", required=True)
+ap.add_argument("--title", default="DAIC official test")
 ap.add_argument("--out", type=Path, required=True)
 a = ap.parse_args()
 runs = {}
@@ -69,7 +70,7 @@ for spec in a.runs:
 subs = sorted(set.intersection(*[set(r) for r in runs.values()]))
 base = runs[a.base]
 gold = {s: int(base[s]["label"]) for s in subs}
-out = [f"# Qwen3.8 explanations by shot count (DAIC official test, n={len(subs)} subjects in every run)\n",
+out = [f"# Qwen3.8 explanations by shot count ({a.title}, n={len(subs)} subjects in every run)\n",
        "Same prompt family, greedy decoding; only the number of labelled examples changes. "
        f"Reference run for flips and similarity: `{a.base}`. p-values are exact two-sided paired tests "
        "(McNemar for decisions, Wilcoxon signed-rank for per-subject features), uncorrected.\n"]

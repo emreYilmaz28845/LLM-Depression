@@ -50,12 +50,13 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--title", default="DAIC official test")
     a = ap.parse_args()
     runs = json.loads(a.runs.read_text())
     preds = {e["name"]: load_preds(e) for e in runs}
-    ids = sorted(preds[runs[0]["name"]], key=int)
+    ids = sorted(preds[runs[0]["name"]], key=lambda s: (not s.isdigit(), int(s) if s.isdigit() else 0, s))
     for name, d in preds.items():
-        if sorted(d, key=int) != ids:
+        if sorted(d) != sorted(ids):
             raise SystemExit(f"{name}: subject set differs from the reference")
     y = np.array([preds[runs[0]["name"]][s][0] for s in ids])
     for name, d in preds.items():
@@ -91,7 +92,7 @@ def main() -> None:
         report["runs"][n] = r
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "bootstrap_ci.json").write_text(json.dumps(report, indent=1))
-    lines = [f"# DAIC official test (n={len(ids)}, {int(y.sum())} depressed): bootstrap 95% CIs",
+    lines = [f"# {a.title} (n={len(ids)}, {int(y.sum())} depressed): bootstrap 95% CIs",
              "", f"Stratified subject bootstrap, {N_BOOT} draws, seed {SEED}. Paired column: reference "
              f"({ref}) minus the run, same draws; * = CI excludes 0.", "",
              "| Run | macro-F1 [95% CI] | pos-F1 [95% CI] | UAR [95% CI] | ref − run macro-F1 [95% CI] | disagree |",
