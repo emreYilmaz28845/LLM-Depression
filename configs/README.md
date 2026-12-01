@@ -24,6 +24,46 @@ Teacher-forced evaluation is not run for new experiments. Historical configs, ar
 report that cites them must say which backend/view each number comes from. Checkpoint selection and early
 stopping stay `inner_val_macro_f1`, mode `max`.
 
+## Canonical fold sets (READ BEFORE COMPARING WITH LoRA)
+
+**Androids does NOT use its official fold list.** The corpus ships
+`fold-lists.csv` (5 "baseline" folds, Interview block), but every merged, LODO
+and standalone Androids result uses our **merged folds**
+(`androids_merged_folds_v1.json`, sha256 `4e15cbbf…b46b`, configs
+`configs/experiments/*/androids_*_mergedfolds*.yaml` via `split.locked_folds_path`).
+We kept the merged folds so the expensive merged runs would not need a rerun.
+All five Androids folds differ from the official ones (28-44 speakers differ
+per fold). The local `outputs/splits_harmonized/androids/` is the
+**official-fold** build. Do not use it for anything compared with LoRA.
+
+History, so the two facts are not confused again: standalone Androids runs **up to
+early October 2026** (`qwen3_multiseed_native/english_20261002`, `likelihood_ab_v1`)
+used the **official** folds (verified 2026-10-09). From the 2026-10-15
+`qwen3-androids-mergedfolds` rerun onward, standalone Androids uses the **merged**
+folds. The text LoRA baseline (`text_accum4w10` rerun, seeds 7/1337/2024; local
+heads `output_model/frozen_base_standalone_heads/heads_lora_textrerun/androids_interview/`)
+matches the merged folds in all 5 folds (verified 2026-12-01). Before citing an
+Androids number, check which fold set its run used.
+
+Single source of fold membership for the non-English CV corpora:
+`outputs/text_embedding_replication/study/fold_assignments.csv`
+(sha256 `142dd24e1ac2b732939da79c96161555784f2b2f31e5b6f772d7b7b9cd150549`;
+one row per (fold, speaker), `role` = train/test).
+
+| Corpus | Folds behind LoRA results | Matches `fold_assignments.csv` |
+|---|---|---|
+| Androids | merged folds (not official) | yes |
+| CMDC | deterministic stratified 5-fold (the corpus `5FoldSplitInfo.xlsx` failed the overlap check) | yes, all 5 folds |
+| D3TEC | our stratified 5-fold, seed 1337 (not the thesis train/test split, Table 4.1) | yes, all 5 folds |
+| Turkish t17 | our 5-fold | yes, all 5 folds |
+| DAIC-WOZ | official test 47 | test = official test |
+
+Checked fold by fold on 2026-12-01. No corpus except DAIC has an external held-out test.
+A new method compared with LoRA (e.g. many-shot) must use these folds. Draw training
+data or shots only from the fold's `train` rows. Report the fold mean (rule below).
+OZY-158 frozen-head reference results use LOPO, a different protocol, and are not
+comparable with these folds.
+
 ## Cross-validation reporting rule
 
 For every model, head, language, and standalone CV dataset, report the
