@@ -2,8 +2,8 @@
 
 Cenk Hoca, 2026-11-23 (WhatsApp): the prompt says, as is, "Base your answer on the examples in the
 prompt and explain your answer". The model is NOT required to name the 2-3 most similar examples
-(he: "Benzeri bulmasi zor"), but examples stay numbered so it can cite them. Only DAIC (English) and
-Turkish. The dataset context sentences follow ``src/data/prompt_context.py`` (promptcontext_v1).
+(he: "Benzeri bulmasi zor"), but examples stay numbered so it can cite them. DAIC and Turkish first;
+Androids, CMDC and D3TEC added 2026-12-01. The dataset context sentences follow ``src/data/prompt_context.py`` (promptcontext_v1).
 
 Shared by the Qwen3.8 runner and, if wanted, the Claude runner, so both see the same text.
 """
@@ -30,6 +30,28 @@ DATASET_CONTEXT = {
         "of a set is not the participant's label. The exact question text is not available. Each "
         "participant has one label across both sets. Labels come from the Beck Depression Inventory: "
         "Depressed means BDI >= 17."
+    ),
+    # Added 2026-12-01 (Cenk Hoca: extend many-shot + explanation to every dataset). Facts follow
+    # src/data/prompt_context.py (promptcontext_v1), rewritten in the transcript framing above.
+    "androids": (
+        "Each transcript contains only the participant's turns, in Italian, from an interview with a human "
+        "interviewer (Androids corpus). Questions mainly concern everyday life, including family, work, recent "
+        "activities, and hobbies; it is not a systematic symptom questionnaire, and a neutral or cheerful topic "
+        "does not determine the label. Labels come from a psychiatrist's DSM-5 diagnosis: Depressed means a "
+        "depression patient, Non-depressed a healthy control."
+    ),
+    "cmdc": (
+        "Each transcript contains a participant's answers, in Mandarin, to the questions of a face-to-face, "
+        "symptom-focused interview (CMDC). Its topics include mood, sleep, appetite, energy, concentration, "
+        "worries, self-harm, and changes in movement or speech; the topic of a question is not itself evidence "
+        "of depression. Labels come from a clinical diagnosis: Depressed means major depressive disorder under "
+        "DSM-IV, confirmed with the MINI interview; Non-depressed means a healthy control."
+    ),
+    "d3tec": (
+        "Each transcript contains a participant's spoken responses, in Spanish, to a non-interactive slideshow "
+        "of 27 tasks (D3TEC): open answers, reading words or passages, and describing images with different "
+        "emotional content. Some emotion in a response may come from the assigned task. Labels come from the "
+        "PHQ-9 questionnaire: Depressed means PHQ-9 >= 10."
     ),
 }
 
