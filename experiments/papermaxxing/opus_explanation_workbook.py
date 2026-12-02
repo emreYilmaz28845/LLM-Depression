@@ -17,6 +17,8 @@ NAMES = {"0-shot": "Qwen3.8 0-shot (v3 twin)", "142-shot": "Qwen3.8 142-shot"}
 JKEY = {"0-shot": "n0", "142-shot": "n142"}
 CRIT = ["grounding", "clinical_relevance", "specificity", "coherence", "unsupported_claims"]
 lab = lambda p: "Depressed" if p == 1 else "Non-depressed"
+PHQ = {}
+gold = lambda s, p: f"{lab(p)} (PHQ-8 = {PHQ[s]}; cut-off >= 10)" if s in PHQ else lab(p)
 
 
 def jl(p):
@@ -45,7 +47,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--manifest", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--scores", type=Path, help="DAIC full_test_split.csv (Participant_ID, PHQ_Binary, PHQ8_Score)")
     a = ap.parse_args()
+    if a.scores:
+        import csv
+        for r in csv.DictReader(a.scores.open()):
+            if r.get("Participant_ID"):
+                PHQ[r["Participant_ID"].strip()] = int(r["PHQ8_Score"])
     runs = {k: {r["subject_id"]: r for r in jl(Path(RUNS[v]) / "responses.jsonl")} for k, v in NAMES.items()}
     ids = sorted(set.intersection(*(set(r) for r in runs.values())), key=int)
     coding = {(c["run"], c["subject"]): c for c in jl("outputs/opus_patterns/coding.jsonl")}
@@ -76,7 +84,7 @@ def main():
         mean = lambda run, c: round(sum(judge[s][(run, c)]) / len(judge[s][(run, c)]), 1) if judge[s][(run, c)] else None
         p = pref[s]
         jp = {"n0": "0-shot", "n142": "142-shot"}.get(p[0], p[0]) if len(set(p)) == 1 and p else "split"
-        rows.append([s, lab(z["label"]), lab(z["pred"]), "✓" if z["pred"] == z["label"] else "✗",
+        rows.append([s, gold(s, z["label"]), lab(z["pred"]), "✓" if z["pred"] == z["label"] else "✗",
                      lab(m["pred"]), "✓" if m["pred"] == m["label"] else "✗",
                      "yes" if z["pred"] != m["pred"] else "",
                      z.get("explanation"), m.get("explanation"),
@@ -106,7 +114,7 @@ def main():
         ab, ba = conf[s]["ab"], conf[s]["ba"]
         pick = ab["better_run"] if ab["better_run"] == ba["better_run"] else "split"
         right = "" if pick == "split" else ("yes" if runs[pick][s]["pred"] == runs[pick][s]["label"] else "no")
-        cr.append([s, lab(runs["0-shot"][s]["label"]), lab(runs["0-shot"][s]["pred"]), lab(runs["142-shot"][s]["pred"]),
+        cr.append([s, gold(s, runs["0-shot"][s]["label"]), lab(runs["0-shot"][s]["pred"]), lab(runs["142-shot"][s]["pred"]),
                    runs["0-shot"][s].get("explanation"), runs["142-shot"][s].get("explanation"),
                    ab["better_run"], ba["better_run"], right, ab.get("confidence"),
                    ab.get("decisive_evidence"), ab.get("weaker_misses"), ab.get("why"),
