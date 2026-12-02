@@ -109,11 +109,13 @@ def main():
         cr.append([s, lab(runs["0-shot"][s]["label"]), lab(runs["0-shot"][s]["pred"]), lab(runs["142-shot"][s]["pred"]),
                    runs["0-shot"][s].get("explanation"), runs["142-shot"][s].get("explanation"),
                    ab["better_run"], ba["better_run"], right, ab.get("confidence"),
-                   ab.get("decisive_evidence"), ab.get("weaker_misses"), ab.get("why")])
+                   ab.get("decisive_evidence"), ab.get("weaker_misses"), ab.get("why"),
+                   *([ba.get("decisive_evidence"), ba.get("weaker_misses"), ba.get("why")] if pick == "split" else ["", "", ""])])
     sheet(wb, "Conflicts (OZY-176)", ["Subject", "Gold", "0-shot", "142-shot", "0-shot explanation", "142-shot explanation",
                                       "Opus pick (AB)", "Opus pick (BA)", "Agreed pick right?", "Opus confidence",
-                                      "Decisive evidence", "Weaker one misses", "Why"],
-          cr, [8, 13, 13, 13, 60, 60, 12, 12, 10, 8, 60, 60, 60], wrap=(5, 6, 11, 12, 13))
+                                      "Decisive evidence", "Weaker one misses", "Why", "Decisive evidence (BA, only if split)",
+                                      "Weaker one misses (BA, only if split)", "Why (BA, only if split)"],
+          cr, [8, 13, 13, 13, 60, 60, 12, 12, 10, 8, 60, 60, 60, 60, 60, 60], wrap=(5, 6, 11, 12, 13, 14, 15, 16))
 
     sheet(wb, "Opus summaries", ["Run", "Opus summary of decision patterns"],
           [[k, sums[k]] for k in NAMES], [10, 150], wrap=(2,))
