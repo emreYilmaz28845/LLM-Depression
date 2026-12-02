@@ -101,8 +101,8 @@ def main():
     ev = [[c["subject"], c["run"], lab(c["pred"]), "✓" if c["pred"] == c["label"] else "✗", e.get("theme"), e.get("stance"),
            e.get("supports"), e.get("weight"), e.get("note")]
           for s in ids for run in NAMES for c in [coding[(run, s)]] for e in c["evidence"]]
-    sheet(wb, "Evidence (OZY-175)", ["Subject", "Run", "Model decision", "Decision ok", "Theme", "Present/absent",
-                                     "Used to support", "Main/minor", "Opus note"], ev, [8, 9, 13, 6, 30, 10, 13, 9, 60])
+    sheet(wb, "Evidence (OZY-175)", ["Subject", "Run", "Model decision", "Decision ok", "Theme", "Present/absent (per explanation)",
+                                     "Used to support", "Main/minor", "Opus note: what the EXPLANATION says (not checked against transcript)"], ev, [8, 9, 13, 6, 30, 10, 13, 9, 60])
 
     cl = [[c["subject"], c["run"], lab(c["pred"]), "✓" if c["pred"] == c["label"] else "✗", x.get("claim"), x.get("verdict")]
           for s in ids for run in NAMES for c in [claims[(run, s)]] for x in c["claims"]]
