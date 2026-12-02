@@ -32,8 +32,10 @@ CLAIM_SYS = (
     "'unsupported' (nothing in the transcript backs it, e.g. an invented denial or detail), 'contradicted' (the "
     "transcript says the opposite), or 'not_checkable' (claims about cited numbered examples, about the decision "
     "itself, or pure interpretation without a factual core). Be strict but fair: paraphrase is fine, overstatement "
-    "of frequency or recency counts as unsupported. Reply with JSON only: "
-    '{"claims":[{"claim":"<max 15 words, no direct quote>","verdict":"..."}]}')
+    "of frequency or recency counts as unsupported. For each claim first find the evidence, then decide: evidence = the "
+    "shortest transcript quote that supports or contradicts it (max 25 words) or 'none found'; then verdict; then "
+    "reason = one short sentence explaining the verdict. Reply with JSON only: "
+    '{"claims":[{"claim":"<max 15 words, no direct quote>","evidence":"...","verdict":"...","reason":"..."}]}')
 
 SIM_SYS = (
     "An AI depression-screening model read a DAIC-WOZ interview and decided 'Depressed' (PHQ-8 >= 10) or "
@@ -64,6 +66,7 @@ def main():
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--effort", default="medium")
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--skip-simulate", action="store_true", help="claims only")
     ap.add_argument("--i-confirm-daic-transfer-approved", action="store_true")
     a = ap.parse_args()
     if not a.i_confirm_daic_transfer_approved:
@@ -102,7 +105,7 @@ def main():
     jobs = [(r, s) for r in runs for s in ids]
     with ThreadPoolExecutor(a.workers) as ex:
         C = list(ex.map(lambda j: do_claims(*j), jobs))
-        S = list(ex.map(lambda j: do_sim(*j), jobs))
+        S = [] if a.skip_simulate else list(ex.map(lambda j: do_sim(*j), jobs))
 
     L = ["# Explanation claim verification + simulatability — Claude Opus 5.5", "",
          f"DAIC official test n={len(ids)}, Qwen3.8-27B zero-shot vs 142-shot. {a.model}, effort {a.effort}. "
@@ -126,6 +129,10 @@ def main():
             chk = v["supported"] + v["unsupported"] + v["contradicted"]
             L.append(f"- {run}, {'correct' if ok else 'wrong'} decisions (n={len(rows)}): "
                      f"{100 * (v['unsupported'] + v['contradicted']) / max(chk, 1):.0f}% bad of {chk} checkable claims")
+    if not S:
+        (a.out / "REPORT.md").write_text("\n".join(L) + "\n")
+        print("\n".join(L))
+        return
     L += ["", "## (2) Simulatability", "", "| Run | Opus recovers model decision | Opus guess = gold | Model = gold | Mean confidence |",
           "|---|---|---|---|---|"]
     for run in runs:

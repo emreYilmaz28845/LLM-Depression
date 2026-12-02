@@ -57,7 +57,7 @@ def main():
     runs = {k: {r["subject_id"]: r for r in jl(Path(RUNS[v]) / "responses.jsonl")} for k, v in NAMES.items()}
     ids = sorted(set.intersection(*(set(r) for r in runs.values())), key=int)
     coding = {(c["run"], c["subject"]): c for c in jl("outputs/opus_patterns/coding.jsonl")}
-    claims = {(c["run"], c["subject"]): c for c in jl("outputs/opus_claims/claims.jsonl")}
+    claims = {(c["run"], c["subject"]): c for c in jl("outputs/opus_claims_v2/claims.jsonl")}
     conf = defaultdict(dict)
     for c in jl("outputs/opus_patterns/conflicts.jsonl"):
         conf[c["subject"]][c["order"]] = c
@@ -94,7 +94,7 @@ def main():
     sheet(wb, "Summary",
           ["Subject", "Gold", "0-shot decision", "0-shot ok", "142-shot decision", "142-shot ok", "Conflict",
            "0-shot explanation", "142-shot explanation", "Opus decisive theme 0-shot", "Opus decisive theme 142-shot",
-           "Bad claims 0-shot", "Claims 0-shot", "Bad claims 142-shot", "Claims 142-shot",
+           "Bad claims 0-shot (count)", "Claims 0-shot (count)", "Bad claims 142-shot (count)", "Claims 142-shot (count)",
            *[f"Judge {c} 0-shot (1-5)" for c in CRIT[:4]], *[f"Judge {c} 142-shot (1-5)" for c in CRIT[:4]], "Judge prefers (both orders)"],
           rows, [8, 13, 13, 6, 13, 6, 8, 70, 70, 22, 22, 8, 8, 8, 8] + [9] * 8 + [12], wrap=(8, 9))
 
@@ -104,10 +104,11 @@ def main():
     sheet(wb, "Evidence (OZY-175)", ["Subject", "Run", "Model decision", "Decision ok", "Theme", "Present/absent (per explanation)",
                                      "Used to support", "Main/minor", "Opus note: what the EXPLANATION says (not checked against transcript)"], ev, [8, 9, 13, 6, 30, 10, 13, 9, 60])
 
-    cl = [[c["subject"], c["run"], lab(c["pred"]), "✓" if c["pred"] == c["label"] else "✗", x.get("claim"), x.get("verdict")]
+    cl = [[c["subject"], c["run"], lab(c["pred"]), "✓" if c["pred"] == c["label"] else "✗", x.get("claim"), x.get("verdict"), x.get("evidence"), x.get("reason")]
           for s in ids for run in NAMES for c in [claims[(run, s)]] for x in c["claims"]]
-    sheet(wb, "Claims", ["Subject", "Run", "Model decision", "Decision ok", "Claim (Opus paraphrase)", "Opus verdict"],
-          cl, [8, 9, 13, 6, 80, 14], wrap=(5,))
+    sheet(wb, "Claims", ["Subject", "Run", "Model decision", "Decision ok", "Claim (Opus paraphrase)", "Opus verdict",
+                         "Transcript evidence (Opus quote)", "Opus reason"],
+          cl, [8, 9, 13, 6, 60, 14, 60, 60], wrap=(5, 7, 8))
 
     cr = []
     for s in [s for s in ids if runs["0-shot"][s]["pred"] != runs["142-shot"][s]["pred"]]:
