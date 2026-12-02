@@ -95,7 +95,7 @@ def main():
           ["Subject", "Gold", "0-shot decision", "0-shot ok", "142-shot decision", "142-shot ok", "Conflict",
            "0-shot explanation", "142-shot explanation", "Opus decisive theme 0-shot", "Opus decisive theme 142-shot",
            "Bad claims 0-shot", "Claims 0-shot", "Bad claims 142-shot", "Claims 142-shot",
-           *[f"Judge {c} 0-shot" for c in CRIT[:4]], *[f"Judge {c} 142-shot" for c in CRIT[:4]], "Judge prefers (both orders)"],
+           *[f"Judge {c} 0-shot (1-5)" for c in CRIT[:4]], *[f"Judge {c} 142-shot (1-5)" for c in CRIT[:4]], "Judge prefers (both orders)"],
           rows, [8, 13, 13, 6, 13, 6, 8, 70, 70, 22, 22, 8, 8, 8, 8] + [9] * 8 + [12], wrap=(8, 9))
 
     ev = [[c["subject"], c["run"], lab(c["pred"]), "✓" if c["pred"] == c["label"] else "✗", e.get("theme"), e.get("stance"),
@@ -120,7 +120,7 @@ def main():
                    ab.get("decisive_evidence"), ab.get("weaker_misses"), ab.get("why"),
                    *([ba.get("decisive_evidence"), ba.get("weaker_misses"), ba.get("why")] if pick == "split" else ["", "", ""])])
     sheet(wb, "Conflicts (OZY-176)", ["Subject", "Gold", "0-shot", "142-shot", "0-shot explanation", "142-shot explanation",
-                                      "Opus pick (AB)", "Opus pick (BA)", "Agreed pick right?", "Opus confidence",
+                                      "Opus pick (AB)", "Opus pick (BA)", "Agreed pick right?", "Opus confidence (1-5)",
                                       "Decisive evidence", "Weaker one misses", "Why", "Decisive evidence (BA, only if split)",
                                       "Weaker one misses (BA, only if split)", "Why (BA, only if split)"],
           cr, [8, 13, 13, 13, 60, 60, 12, 12, 10, 8, 60, 60, 60, 60, 60, 60], wrap=(5, 6, 11, 12, 13, 14, 15, 16))
