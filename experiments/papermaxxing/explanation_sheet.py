@@ -8,6 +8,8 @@ Usage: python experiments/papermaxxing/explanation_sheet.py --out outputs/explan
 """
 import argparse
 import json
+import hashlib
+import sys
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -17,6 +19,29 @@ HERE = Path(__file__).resolve().parents[2]
 FOLDS = HERE / "outputs/manyshot_folds"
 DAIC_MANY = Path("/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-manyshot-explain/"
                  "outputs/qwen_manyshot_explain/full_daic")
+MANIFESTS = HERE / "outputs/explanation_sheet/manifests"  # copies of the run manifests (sha checked below)
+
+
+def transcripts(tab, zero_dir):
+    """Subject text exactly as the runner gave it to the model (same loader, same manifest as the run)."""
+    sys.path.insert(0, str(HERE))
+    sys.path.insert(0, str(HERE / "experiments/manyshot_qwen_explain"))
+    import run_qwen_manyshot_explain as R  # noqa: PLC0415  (needs torch for src.data.runtime)
+
+    info = json.loads((Path(zero_dir) / "run_info.json").read_text())
+    src = Path(info["manifest"])
+    local = MANIFESTS / src.name
+    assert hashlib.sha256(local.read_bytes()).hexdigest() == info["manifest_sha256"], local
+    rows = [json.loads(x) for x in local.read_text().splitlines() if x.strip()]
+    if tab == "DAIC":
+        subs = R.load_daic(rows)
+    elif tab == "Turkish":
+        subs = R.load_turkish(rows)
+    else:
+        subs = R.load_harmonized(rows, tab.lower())
+    return {k: v["text"] for k, v in subs.items()}
+
+
 RUNS = [  # tab, zero-shot dir, many-shot dir, protocol, score name
     ("DAIC", HERE / "outputs/shot_curve/n0", DAIC_MANY, "official test 47, 142 train+dev shots", None),
     ("Androids", FOLDS / "androids_0", FOLDS / "androids_all", "LoRA 5 folds, shots = fold train", None),
@@ -64,6 +89,8 @@ def main():
     anon_maps = {}
     for tab, zd, md, proto, score_name in RUNS:
         z, m = load(zd), load(md)
+        text = transcripts(tab, zd)
+        assert set(z) <= set(text), tab
         assert set(z) == set(m), tab
         sids = sorted(z)
         amap = {s: i + 1 for i, s in enumerate(sids)}
@@ -94,7 +121,7 @@ def main():
         cols = ["Subject #", "Fold", "True label"] + ([score_name] if score_name else []) + [
             "Zero-shot decision", "Many-shot decision", "Decisions differ?", "Who is right",
             "Zero-shot explanation", "Many-shot explanation", "Many-shot cited examples (Subject #, true label)",
-            "Advisor notes"]
+            "Advisor notes", "Full transcript (as given to the model)"]
         ws.append(cols)
         order = sorted(sids, key=lambda s: (cats[s][0], int(z[s]["label"]) * -1, amap[s]))
         for s in order:
@@ -104,7 +131,7 @@ def main():
             if score_name:
                 row.append(z[s].get("score"))
             row += [LAB[int(z[s]["pred"])], LAB[int(m[s]["pred"])], "YES" if cats[s][0] == 0 else "",
-                    cats[s][1], z[s].get("explanation") or "", m[s].get("explanation") or "", cited, ""]
+                    cats[s][1], z[s].get("explanation") or "", m[s].get("explanation") or "", cited, "", text[s]]
             ws.append(row)
             if cats[s][0] == 0:
                 for c in ws[ws.max_row]:
@@ -116,7 +143,7 @@ def main():
             ws.cell(1, i).font = HEAD
         for r in ws.iter_rows(min_row=2):
             for c in r:
-                c.alignment = WRAP
+                c.alignment = WRAP if c.column < len(cols) else Alignment(wrap_text=False, vertical="top")
         ws.freeze_panes = "B2"
         ws.auto_filter.ref = ws.dimensions
         print(tab, "subjects", len(sids), "differ", n_diff)
