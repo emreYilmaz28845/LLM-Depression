@@ -62,6 +62,8 @@ def main():
     for c in jl("outputs/opus_patterns/conflicts.jsonl"):
         conf[c["subject"]][c["order"]] = c
     sums = {s["key"]: s["text"] for s in jl("outputs/opus_patterns/summary.jsonl")}
+    bal = {s["key"]: s["text"] for s in jl("outputs/opus_patterns/summary_balanced.jsonl")} \
+        if Path("outputs/opus_patterns/summary_balanced.jsonl").exists() else {}
     judge = defaultdict(lambda: defaultdict(list))
     pref = defaultdict(list)
     for j in jl("outputs/judge/n0_vs_n142/judgements.jsonl"):
@@ -126,8 +128,9 @@ def main():
                                       "Weaker one misses (BA, only if split)", "Why (BA, only if split)"],
           cr, [8, 13, 13, 13, 60, 60, 12, 12, 10, 8, 60, 60, 60, 60, 60, 60], wrap=(5, 6, 11, 12, 13, 14, 15, 16))
 
-    sheet(wb, "Opus summaries", ["Run", "Opus summary of decision patterns"],
-          [[k, sums[k]] for k in NAMES], [10, 150], wrap=(2,))
+    sheet(wb, "Opus summaries", ["Run", "Balanced summary (strengths + weaknesses)",
+                                 "Weaknesses-only summary (prompt asked only for shortcuts/weaknesses)"],
+          [[k, bal.get(k, ""), sums[k]] for k in NAMES], [10, 100, 100], wrap=(2, 3))
     sheet(wb, "Transcripts", ["Subject", "Participant transcript"], [[s, tx[s]] for s in ids], [8, 150], wrap=(2,))
     wb.save(a.out)
     print(a.out, len(rows), len(ev), len(cl), len(cr))
