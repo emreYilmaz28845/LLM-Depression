@@ -78,6 +78,7 @@ def headline(d):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
+    ap.add_argument("--transcripts", action="store_true", help="add the full transcript column (off by default)")
     a = ap.parse_args()
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -89,8 +90,8 @@ def main():
     anon_maps = {}
     for tab, zd, md, proto, score_name in RUNS:
         z, m = load(zd), load(md)
-        text = transcripts(tab, zd)
-        assert set(z) <= set(text), tab
+        text = transcripts(tab, zd) if a.transcripts else {}
+        assert not a.transcripts or set(z) <= set(text), tab
         assert set(z) == set(m), tab
         sids = sorted(z)
         amap = {s: i + 1 for i, s in enumerate(sids)}
@@ -121,7 +122,7 @@ def main():
         cols = ["Subject #", "Fold", "True label"] + ([score_name] if score_name else []) + [
             "Zero-shot decision", "Many-shot decision", "Decisions differ?", "Who is right",
             "Zero-shot explanation", "Many-shot explanation", "Many-shot cited examples (Subject #, true label)",
-            "Advisor notes", "Full transcript (as given to the model)"]
+            "Advisor notes"] + (["Full transcript (as given to the model)"] if a.transcripts else [])
         ws.append(cols)
         order = sorted(sids, key=lambda s: (cats[s][0], int(z[s]["label"]) * -1, amap[s]))
         for s in order:
@@ -131,7 +132,7 @@ def main():
             if score_name:
                 row.append(z[s].get("score"))
             row += [LAB[int(z[s]["pred"])], LAB[int(m[s]["pred"])], "YES" if cats[s][0] == 0 else "",
-                    cats[s][1], z[s].get("explanation") or "", m[s].get("explanation") or "", cited, "", text[s]]
+                    cats[s][1], z[s].get("explanation") or "", m[s].get("explanation") or "", cited, ""] + ([text[s]] if a.transcripts else [])
             ws.append(row)
             if cats[s][0] == 0:
                 for c in ws[ws.max_row]:
@@ -143,7 +144,7 @@ def main():
             ws.cell(1, i).font = HEAD
         for r in ws.iter_rows(min_row=2):
             for c in r:
-                c.alignment = WRAP if c.column < len(cols) else Alignment(wrap_text=False, vertical="top")
+                c.alignment = WRAP if c.column < len(cols) or not a.transcripts else Alignment(wrap_text=False, vertical="top")
         ws.freeze_panes = "B2"
         ws.auto_filter.ref = ws.dimensions
         print(tab, "subjects", len(sids), "differ", n_diff)
