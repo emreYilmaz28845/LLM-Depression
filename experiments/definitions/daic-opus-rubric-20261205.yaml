@@ -1,0 +1,47 @@
+schema_version: audiollm.experiment_group.v1
+group_id: daic-opus-rubric-20261205
+title: Qwen3.8-27B with an Opus-induced DAIC rubric in the prompt (no examples)
+research_question: >-
+  Cenk Hoca (2026-12-05): Claude Opus 5.5 extracts a depression rubric from the
+  labelled DAIC train+dev transcripts; does frozen Qwen3.8-27B, given only that
+  rubric and one transcript, classify DAIC test and Turkish participants as well
+  as Qwen zero-shot and 142-shot, and do the explanations follow the rubric?
+dataset: >-
+  DAIC-WOZ text (reference manifest sha256 8d96abc2..., full transcripts) and
+  Turkish pooled_t17 text (reference manifest sha256 a0daf665..., both question
+  sets per participant, label BDI >= 17).
+baseline: >-
+  DAIC test 47: Qwen3.8 zero-shot and 142-shot with explanation (PR #331,
+  experiments/papermaxxing). Turkish: Qwen3.8 119-shot LOPO with explanation
+  (PR #331) and OZY-158 frozen text + ridge LOPO reference (n=120).
+treatment: >-
+  experiments/manyshot_qwen_explain/run_qwen_manyshot_explain.py --prompt
+  rubric_v1. System = dataset context + rubric_v1.md (sha256 1a2eeebb..., written
+  by Opus 5.5 from the 142 DAIC train+dev subjects only, induce_rubric.py); user
+  = one transcript. No examples. DAIC: 47 official test subjects. Turkish: all
+  120 participants (the rubric never saw Turkish data). Greedy, thinking off,
+  max 768 new tokens; generated label reported, INVALID = wrong; rubric decision
+  rule on the criterion scores reported as secondary.
+expected_seeds:
+  - 0
+expected_folds:
+  - 0
+primary_metric:
+  namespace: headline/binary_strict
+  name: macro_f1
+  backend: qwen38_rubric_generated_label
+  aggregation: subject_level
+  evaluation_view: full_transcript_subject
+comparison_rule: >-
+  Pooled subject-level Macro-F1, Positive-F1 and UAR with the confusion matrix
+  (DAIC: 47 official test subjects; Turkish: 120 participants), with paired
+  bootstrap CIs against the baselines. One run, no SD.
+exclusions:
+  - lora_training
+  - english_translation_routes
+  - extra_seeds
+  - prompt_tuning_on_test_results
+  - rubric_edits_after_seeing_test_results
+  - paper_or_prism_edits
+github_issue: null
+github_pr: null
