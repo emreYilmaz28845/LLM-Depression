@@ -52,11 +52,13 @@ from experiments.manyshot_qwen_explain.prompt_v3 import (  # noqa: E402
     LABEL_TEXT, LABEL_VALUE_START, PROMPT_VERSION, cited_examples, parse_answer, system_prompt,
     system_with_shots, target_block,
 )
+from experiments.manyshot_qwen_explain import prompt_rubric  # noqa: E402
 
 # Prompts: v3_advisor = many-shot with explanation (this module's main protocol). zeroshot_phq8 = the
 # Claude zero-shot v4 prompt imported unchanged (eight PHQ-8 item scores 0-3, label = sum >= 10), DAIC only,
 # so Qwen and Opus see byte-identical text.
-PROMPTS = ("v3_advisor", "zeroshot_phq8")
+# rubric_v1 = Opus-induced rubric + one transcript, no examples (prompt_rubric.py); DAIC test 47 or all Turkish.
+PROMPTS = ("v3_advisor", "zeroshot_phq8", "rubric_v1")
 
 # Reference manifests of the frozen Qwen3.8 text runs (extraction_metadata manifest_file_sha256).
 REFERENCE_MANIFEST_SHA256 = {
@@ -154,6 +156,16 @@ def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt:
         splits = (DAIC_EVAL_SPLIT,) if targets_split == "test" else DAIC_SHOT_SPLITS
         targets = sorted((s for s in subjects.values() if s["split"] in splits), key=lambda s: int(s["subject_id"]))
         return [{"target": t, "shots": []} for t in targets]
+    if prompt == "rubric_v1":
+        if dataset == "daic":
+            splits = (DAIC_EVAL_SPLIT,) if targets_split == "test" else DAIC_SHOT_SPLITS
+            targets = sorted((s for s in subjects.values() if s["split"] in splits),
+                             key=lambda s: int(s["subject_id"]))
+        else:
+            if targets_split != "test":
+                raise ValueError("--targets traindev is DAIC only.")
+            targets = sorted(subjects.values(), key=lambda s: s["subject_id"])
+        return [{"target": t, "shots": []} for t in targets]
     if targets_split != "test":
         raise ValueError("--targets traindev needs the zero-shot prompt: train+dev are the many-shot examples.")
     if dataset == "daic":
@@ -208,6 +220,8 @@ def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[
     if prompt == "zeroshot_phq8":
         return (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4,
                 claude_prompts.target_block(task["target"], zero_shot=True))
+    if prompt == "rubric_v1":
+        return prompt_rubric.system_prompt(dataset), prompt_rubric.target_block(task["target"])
     return system_with_shots(dataset, task["shots"]), target_block(task["target"])
 
 
@@ -232,7 +246,7 @@ def plan(dataset: str, tasks: list[dict], renderer: Renderer, prompt: str = "v3_
                     raise AssertionError("Shared prefix does not tokenize as a prefix.")
         planned.append({**task, "system_sha256": key, "prefix_ids": prefix, "suffix_ids": suffix,
                         "prefix_sha256": sha256_ids(prefix)})
-    if dataset == "daic" and len({p["prefix_sha256"] for p in planned}) != 1:
+    if (dataset == "daic" or prompt == "rubric_v1") and len({p["prefix_sha256"] for p in planned}) != 1:
         raise AssertionError("DAIC tasks must share one prefix.")
     return planned
 
@@ -368,6 +382,21 @@ def metrics(records: list[dict]) -> dict:
     return out
 
 
+def rubric_rule_metrics(records: list[dict]) -> dict:
+    """Secondary rubric results: the rubric's decision rule applied in code, and the rule total as a score."""
+    rule = metrics([{**r, "pred": r.get("rule_pred"), "label_margin": None} for r in records])
+    rule["n_invalid_criteria"] = rule.pop("invalid")
+    out = {"rule_label": rule,
+           "rule_vs_generated_label_agree": sum(r.get("rule_pred") == r["pred"] for r in records),
+           "model_total_matches_rule_total": sum(r.get("model_total") is not None
+                                                 and r.get("model_total") == r.get("rule_total") for r in records)}
+    y = [r["label"] for r in records]
+    totals = [r.get("rule_total") for r in records]
+    if all(t is not None for t in totals) and len(set(y)) == 2:
+        out["auroc_rule_total"] = round(_auroc(y, totals), 4)
+    return out
+
+
 # --------------------------------------------------------------------------- main
 
 
@@ -437,7 +466,9 @@ def main(argv=None, generator_factory=None) -> None:
     subjects = load_subjects(args.dataset, args.manifest)
     tasks = build_tasks(args.dataset, subjects, args.shot_seed, args.prompt, args.targets)
     zs_phq8 = args.prompt == "zeroshot_phq8"
-    sys_text = claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else system_prompt(args.dataset)
+    rubric = args.prompt == "rubric_v1"
+    sys_text = (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else
+                prompt_rubric.system_prompt(args.dataset) if rubric else system_prompt(args.dataset))
     if args.limit:
         tasks = tasks[:args.limit]
 
@@ -463,13 +494,18 @@ def main(argv=None, generator_factory=None) -> None:
         planned = plan(args.dataset, tasks, renderer, args.prompt)
         prompt_tokens = [len(p["prefix_ids"]) + len(p["suffix_ids"]) for p in planned]
         info = {
-            "experiment": "Qwen3.8-27B many-shot with generated explanation (advisor prompt)",
+            "experiment": ("Qwen3.8-27B with the Opus rubric (no examples)" if rubric else
+                           "Qwen3.8-27B many-shot with generated explanation (advisor prompt)"),
             "dataset": args.dataset,
             "protocol": (f"zero-shot PHQ-8 item scores (label = sum >= 10), official {args.targets} subjects"
                          if zs_phq8 else
+                         "rubric_v1 (Opus rubric from DAIC train+dev) + one transcript, no examples; "
+                         + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
+                         if rubric else
                          "official train+dev shots (fixed order), official test targets" if args.dataset == "daic"
                          else "LOPO: each participant classified after the other 119"),
-            "prompt_version": "claude_zeroshot_v4" if zs_phq8 else PROMPT_VERSION, "system_prompt": sys_text,
+            "prompt_version": ("claude_zeroshot_v4" if zs_phq8 else prompt_rubric.PROMPT_VERSION if rubric
+                               else PROMPT_VERSION), "system_prompt": sys_text,
             "system_prompt_sha256": sha256_text(sys_text), "targets": args.targets,
             "manifest": str(args.manifest.resolve()), "manifest_sha256": manifest_sha,
             "manifest_is_reference": manifest_sha == REFERENCE_MANIFEST_SHA256[args.dataset],
@@ -487,7 +523,9 @@ def main(argv=None, generator_factory=None) -> None:
             "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "versions": {"python": platform.python_version()},
         }
-        if args.dataset == "daic" and not zs_phq8:
+        if rubric:
+            info["rubric_sha256"] = prompt_rubric.RUBRIC_SHA256
+        if args.dataset == "daic" and not zs_phq8 and not rubric:
             info["example_subjects"] = [s["subject_id"] for s in planned[0]["shots"]]
         print("PLAN", json.dumps({k: v for k, v in info.items() if k not in ("system_prompt", "example_subjects")}),
               flush=True)
@@ -527,8 +565,11 @@ def main(argv=None, generator_factory=None) -> None:
             t_gen = time.time() - t0 - t_prefix
             answer = tok.decode([i for i in gen_ids if i not in eos], skip_special_tokens=False)
             items = None
+            crit, model_total = None, None
             if zs_phq8:
                 pred, explanation, items = claude_prompts.parse_items_answer(answer)
+            elif rubric:
+                pred, explanation, crit, model_total = prompt_rubric.parse_answer(answer)
             else:
                 pred, explanation = parse_answer(answer)
             margin, scores = None, None
@@ -554,7 +595,7 @@ def main(argv=None, generator_factory=None) -> None:
                 checks.append({"subject_id": sid, **check})
                 print("CHECK", json.dumps(checks[-1]), flush=True)
             shot_ids = [s["subject_id"] for s in p["shots"]]
-            cites = [] if zs_phq8 else cited_examples(explanation)
+            cites = [] if zs_phq8 or rubric else cited_examples(explanation)
             rec = {"subject_id": sid, "label": p["target"]["label"], "score": p["target"]["score"],
                    "pred": pred, "pred_text": LABEL_TEXT.get(pred, "INVALID"), "explanation": explanation,
                    "raw_answer": answer, "finished": finished, "n_generated_tokens": len(gen_ids),
@@ -570,6 +611,9 @@ def main(argv=None, generator_factory=None) -> None:
                 rec["peak_gpu_gb"] = gen.peak_gb()
             if zs_phq8:
                 rec["phq8_items"], rec["phq8_total"] = items, (sum(items) if items is not None else None)
+            if rubric:
+                rule_pred, rule_total = prompt_rubric.rule_label(crit)
+                rec.update(criteria_scores=crit, model_total=model_total, rule_total=rule_total, rule_pred=rule_pred)
             if args.dataset == "turkish":
                 rec["example_subjects"] = shot_ids
             with resp_path.open("a") as f:
@@ -591,6 +635,8 @@ def main(argv=None, generator_factory=None) -> None:
              "aggregation": "pooled subject-level, one generated answer per subject (INVALID = wrong)",
              **metrics(records), "complete": len(records) == len(targets),
              "unfinished_answers": sum(not r["finished"] for r in records)}
+        if rubric:
+            m["rubric_rule_secondary"] = rubric_rule_metrics(records)
         (out / "metrics.json").write_text(json.dumps(m, indent=1))
         print(json.dumps(m, indent=1))
 
