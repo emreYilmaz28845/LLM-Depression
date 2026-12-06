@@ -22,6 +22,13 @@ treatment: >-
   120 participants (the rubric never saw Turkish data). Greedy, thinking off,
   max 768 new tokens; generated label reported, INVALID = wrong; rubric decision
   rule on the criterion scores reported as secondary.
+ozy183_extension: >-
+  2026-12-06, Linear OZY-183 (Cenk Hoca): four classes, confident / not confident x depressed / non-depressed;
+  not confident = PHQ-8 8-12 (band fixed by the user). Two example variants: fourclass (labels say confident /
+  not confident, answer adds a confidence) and exclude (not-confident train+dev examples removed: 142 -> 111).
+  Opus 5.5 wrote rubric_v2_fourclass.md and rubric_v2_exclude.md from those examples (induce_rubric.py
+  --variant). Qwen3.8-27B runs: rubric_v2_fourclass / rubric_v2_exclude on DAIC test 47 and train+dev 142
+  (threshold calibration, as rubric_v1), v3_fourclass / v3_exclude many-shot on DAIC test 47. DAIC only.
 expected_seeds:
   - 0
 expected_folds:

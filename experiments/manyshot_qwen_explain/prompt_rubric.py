@@ -19,6 +19,16 @@ from experiments.manyshot_qwen_explain.prompt_v3 import DATASET_CONTEXT, LABEL_T
 PROMPT_VERSION = "rubric_v1"
 RUBRIC_PATH = Path(__file__).with_name("rubric_v1.md")
 RUBRIC_SHA256 = "1a2eeebb0b7d79ecf6d298f343d848ed82392a2ca6b9ffde41d32d02dbb09f1f"
+# OZY-183 rubrics (2026-12-06), written by Opus from DAIC train+dev with four-class labels or with the
+# near-cut-off examples (PHQ-8 8-12) removed (induce_rubric.py --variant). Their criteria differ from v1, so the
+# decision rule is not re-implemented in code: the generated label is the result, the model total a secondary score.
+RUBRICS = {
+    "rubric_v1": (RUBRIC_PATH, RUBRIC_SHA256),
+    "rubric_v2_fourclass": (Path(__file__).with_name("rubric_v2_fourclass.md"),
+                          "1a16c8c90e58324d8999640805ce5945548020feb0f8ee4e324cc35b3dbae263"),
+    "rubric_v2_exclude": (Path(__file__).with_name("rubric_v2_exclude.md"),
+                          "badd25545fb1509a29ac10ee7b01859825b40b489c95b0bc48ec360190e72505"),
+}
 # Allowed score range per criterion, as written in the rubric.
 CRITERIA_RANGE = {"C1": (0, 3), "C2": (0, 2), "C3": (0, 2), "C4": (0, 1), "C5": (0, 1), "C6": (0, 2),
                   "C7": (0, 1), "C8": (0, 3), "C9": (0, 2), "C10": (0, 1), "C11": (0, 2), "C12": (-2, 0)}
@@ -26,21 +36,24 @@ TURKISH_NOTE = ("The rubric was written for English interviews labelled with the
                 "this participant says in Turkish; its decision rule still gives the label.")
 
 
-def rubric_text() -> str:
-    text = RUBRIC_PATH.read_text()
+def rubric_text(version: str = "rubric_v1") -> str:
+    path, pinned = RUBRICS[version]
+    text = path.read_text()
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    if digest != RUBRIC_SHA256:
-        raise ValueError(f"{RUBRIC_PATH.name} sha256 {digest[:12]} is not the pinned rubric {RUBRIC_SHA256[:12]}.")
+    if digest != pinned:
+        raise ValueError(f"{path.name} sha256 {digest[:12]} is not the pinned rubric {pinned[:12]}.")
     return text.strip()
 
 
-def system_prompt(dataset: str) -> str:
+def system_prompt(dataset: str, version: str = "rubric_v1") -> str:
+    if version != "rubric_v1" and dataset != "daic":
+        raise ValueError("OZY-183 rubrics are DAIC only.")
     return ("You are assisting a research study on depression screening from interview transcripts. "
             + DATASET_CONTEXT[dataset] + "\n\n"
             + "Score the participant whose transcript follows with the rubric below, then give the label the rubric's "
               "decision rule gives. Answer with exactly one JSON object and nothing else, in the rubric's output "
               "format." + ("\n\n" + TURKISH_NOTE if dataset == "turkish" else "")
-            + "\n\nRUBRIC\n\n" + rubric_text())
+            + "\n\nRUBRIC\n\n" + rubric_text(version))
 
 
 def target_block(target: dict) -> str:

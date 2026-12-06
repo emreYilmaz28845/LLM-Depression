@@ -438,3 +438,106 @@ def test_rubric_prompt_runs_end_to_end_on_daic_and_turkish(tmp_path, monkeypatch
     subj = _subjects(5)
     tt = mod.build_tasks("turkish", subj, 0, "rubric_v1")
     assert len(tt) == 5 and all(t["shots"] == [] for t in tt)
+
+
+# --------------------------------------------------------------------------- OZY-183 variants
+
+
+def test_v3_advisor_prompt_bytes_unchanged_by_variant_support():
+    # system_prompt_sha256 of the reported 142-shot DAIC run (full_daic, PR #331)
+    assert mod.sha256_text(pv.system_prompt("daic")) == \
+        "d5267a0824ace5c614a6b2adbef5dab00ef34c015b694a286cd4d310465fcfc9"
+
+
+def _write_phq_dir(path: Path, scores: dict[str, int]):
+    from experiments.manyshot_qwen_explain import ozy183
+
+    path.mkdir()
+    for k, name in enumerate(ozy183.SPLIT_FILES):
+        col = "PHQ8_Score" if k < 2 else "PHQ_Score"
+        with (path / name).open("w") as f:
+            f.write(f"Participant_ID,PHQ8_Binary,{col}\n")
+            for sid, s in scores.items():
+                if int(sid) % 3 == k:  # spread over the three files
+                    f.write(f"{sid},{int(s >= 10)},{s}\n")
+
+
+# manifest: 300+i, split train/val/test by i%3, label i%2==0. PHQ chosen so that some train/val shots are in the band.
+PHQ = {"300": 15, "301": 3, "302": 20, "303": 9, "304": 11, "305": 2, "306": 12, "307": 1, "308": 18, "309": 8,
+       "310": 22, "311": 4}
+
+
+def test_ozy183_variants_select_and_label_shots(tmp_path):
+    from experiments.manyshot_qwen_explain import ozy183
+
+    manifest, phq = tmp_path / "m.jsonl", tmp_path / "phq"
+    _write_daic_manifest(manifest)
+    _write_phq_dir(phq, PHQ)
+    subj = mod.load_subjects("daic", manifest)
+    ozy183.attach_phq(subj, phq)
+    base = mod.build_tasks("daic", subj, 0, "v3_advisor")
+    excl = mod.build_tasks("daic", subj, 0, "v3_exclude")
+    four = mod.build_tasks("daic", subj, 0, "v3_fourclass")
+    in_band = {sid for sid, s in PHQ.items() if 8 <= s <= 12}
+    assert [s["subject_id"] for s in excl[0]["shots"]] == [s["subject_id"] for s in base[0]["shots"]
+                                                           if s["subject_id"] not in in_band]
+    assert [s["subject_id"] for s in four[0]["shots"]] == [s["subject_id"] for s in base[0]["shots"]]
+    assert [t["target"]["subject_id"] for t in excl] == [t["target"]["subject_id"] for t in base]
+    system, user = mod.prompt_texts("daic", four[0], "v3_fourclass")
+    assert "Label: Depressed (not confident)" in system and "Label: Non-depressed (confident)" in system
+    assert '"confidence": "confident" or "not confident"' in system and "PHQ-8 total is close" in system
+    for sid in (t["target"]["subject_id"] for t in four):  # test PHQ never shown
+        assert f"words of {sid}\n" not in system  # no test transcript among the shots
+    system_x, _ = mod.prompt_texts("daic", excl[0], "v3_exclude")
+    assert "(confident)" not in system_x and "were left out" in system_x and '"confidence"' not in system_x
+    with pytest.raises(ValueError, match="DAIC only"):
+        pv.system_prompt("turkish", "exclude")
+
+
+def test_parse_confidence():
+    assert pv.parse_confidence('{"explanation": "x {y}", "confidence": "Not confident", "label": "Depressed"}') \
+        == "not confident"
+    assert pv.parse_confidence('{"explanation": "x", "label": "Depressed"}') is None
+    assert pv.parse_confidence('{"confidence": "confident", "label": "maybe"}') is None
+
+
+def test_ozy183_manyshot_and_rubric_end_to_end(tmp_path, monkeypatch):
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_rubric as pr
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest, phq = tmp_path / "m.jsonl", tmp_path / "phq"
+    _write_daic_manifest(manifest)
+    _write_phq_dir(phq, PHQ)
+    FakeGenerator.answers = {
+        "302": '{"explanation": "e", "total": 9, "confidence": "confident", "label": "Depressed"}',
+        "305": '{"explanation": "e", "total": 6, "confidence": "not confident", "label": "Depressed"}',
+        "308": '{"explanation": "e", "total": 2, "label": "Non-depressed"}',
+        "311": '{"explanation": "e", "total": 0, "confidence": "confident", "label": "Non-depressed"}',
+    }
+    common = ["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--phq-dir", str(phq)]
+    out = tmp_path / "four"
+    mod.main(common + ["--out-dir", str(out), "--prompt", "v3_fourclass"], generator_factory=FakeGenerator)
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert by["305"]["confidence"] == "not confident" and by["308"]["confidence"] is None
+    assert by["302"]["phq8"] == 20
+    m = json.loads((out / "metrics.json").read_text())
+    assert m["ozy183_confidence"] == {"missing": 1, "confident": {"n": 2, "correct": 2, "in_band": 0},
+                                      "not confident": {"n": 1, "correct": 0, "in_band": 0}}
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "v3_fourclass" and info["ozy183"]["band_not_confident"] == [8, 12]
+    out = tmp_path / "rub"
+    mod.main(common + ["--out-dir", str(out), "--prompt", "rubric_v2_exclude"], generator_factory=FakeGenerator)
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["rubric_sha256"] == pr.RUBRICS["rubric_v2_exclude"][1]
+    assert info["system_prompt"].endswith(pr.rubric_text("rubric_v2_exclude"))
+    m = json.loads((out / "metrics.json").read_text())
+    assert "rubric_rule_secondary" not in m and m["auroc_model_total"] == 0.75 and "ozy183_confidence" not in m
+    rec = json.loads((out / "responses.jsonl").read_text().splitlines()[0])
+    assert rec["rule_pred"] is None and rec["model_total"] == 9
+    tasks = mod.build_tasks("daic", mod.load_subjects("daic", manifest), 0, "rubric_v2_fourclass", "traindev")
+    assert len(tasks) == 8 and all(t["shots"] == [] for t in tasks)
+    with pytest.raises(ValueError, match="DAIC only"):
+        mod.build_tasks("turkish", _subjects(3), 0, "rubric_v2_exclude")
