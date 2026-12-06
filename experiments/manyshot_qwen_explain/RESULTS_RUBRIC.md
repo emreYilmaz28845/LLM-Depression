@@ -32,3 +32,24 @@ Paired stratified bootstrap, 10000 draws, seed 0 (`experiments/papermaxxing/boot
 - No difference is significant at n = 47 (all paired CIs include 0). The threshold (7) was set by Opus from train+dev
   and was not tuned on test.
 - Outputs (not in git): `outputs/rubric_daic/` (responses, metrics, bootstrap, logs).
+
+## Cutoff calibrated on train+dev (2026-12-06)
+
+Qwen + rubric_v1 was also run on the 142 official train+dev subjects (MN5 acc_debug job 49794103, 45 min,
+0 INVALID). The label `rule_total >= k` was swept on train+dev only, and k = 3 was chosen (max macro-F1, rule fixed
+before the run in `rubric_threshold.py`). It was then applied once to the test responses that already existed.
+Opus wrote the rubric from these same 142 subjects, so the train+dev numbers are optimistic.
+
+| | split | k | macro-F1 [95% CI] | pos-F1 | UAR | TP | FN | FP | TN |
+|---|---|---|---|---|---|---|---|---|---|
+| rubric rule (≥7, grey band 5–6) | train+dev | 7 | .724 | .576 | .701 | 19 | 23 | 5 | 95 |
+| calibrated cutoff | train+dev | 3 | .784 | .710 | — | 33 | 9 | 18 | 82 |
+| rubric rule | test 47 | 7 | .776 [.619, .894] | .667 | .755 | 8 | 6 | 2 | 31 |
+| calibrated cutoff | test 47 | 3 | .743 [.613, .862] | .667 | .772 | 11 | 3 | 8 | 25 |
+
+- Train+dev confirms that the rubric's cutoff is too high for Qwen's scores. Qwen scores lower than Opus assumed:
+  k = 7 gives 29 FN out of 42.
+- On test, the calibrated cutoff does not raise macro-F1 (.776 → .743, CIs overlap). It trades 3 FN for 6 FP, and UAR
+  rises slightly. 9 test labels flip.
+- The train+dev macro-F1 is flat for k = 2–4 (.779–.784), so the choice among these is not sharp.
+- Rubric total AUROC: train+dev .878, test .851. The ranking holds, but no single cutoff beats the rubric rule on test.
