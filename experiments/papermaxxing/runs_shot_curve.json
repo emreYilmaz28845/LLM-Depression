@@ -1,0 +1,22 @@
+[
+{
+"name": "Qwen3.8 142-shot",
+"dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-manyshot-explain/outputs/qwen_manyshot_explain/full_daic"
+},
+{
+"name": "Qwen3.8 64-shot",
+"dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-shot-curve-20261129/outputs/shot_curve/n64"
+},
+{
+"name": "Qwen3.8 16-shot",
+"dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-shot-curve-20261129/outputs/shot_curve/n16"
+},
+{
+"name": "Qwen3.8 1-shot",
+"dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-shot-curve-20261129/outputs/shot_curve/n1"
+},
+{
+"name": "Qwen3.8 0-shot (v3 twin)",
+"dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-shot-curve-20261129/outputs/shot_curve/n0"
+}
+]

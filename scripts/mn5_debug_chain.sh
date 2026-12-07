@@ -50,7 +50,7 @@ while [ "$done_n" -lt "$TOTAL" ]; do
     log "quota gate did not return OK; not submitting"; exit 2; fi
   used=$(gpus_in_use)
   if [ $((used + GPUS)) -gt 8 ]; then log "GPU cap: $used in use + $GPUS > 8; not submitting"; exit 2; fi
-  jid=$(remote "cd $WORKDIR && sbatch --parsable -q acc_debug -t $TIME -J $NAME -o $LOGS/${NAME}_%j.out \
+  jid=$(remote "cd $WORKDIR && sbatch --parsable -q acc_debug -t $TIME -J $NAME --gres=gpu:$GPUS --cpus-per-task=$((GPUS * 20)) -o $LOGS/${NAME}_%j.out \
         -e $LOGS/${NAME}_%j.err --export='ALL,$EXPORT' $SCRIPT 2>&1 || true" | tail -1)
   if ! [[ "$jid" =~ ^[0-9]+$ ]]; then  # e.g. acc_debug already holds this user's one allowed job
     log "sbatch refused: $jid; retrying in ${INTERVAL}s"; sleep "$INTERVAL"

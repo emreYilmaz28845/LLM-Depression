@@ -1,0 +1,4 @@
+[{"name": "Qwen3.8 119-shot", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-manyshot-explain/outputs/qwen_manyshot_explain/full_turkish", "kind": "label"},
+ {"name": "Qwen3.8 16-shot", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-shot-curve-20261129/outputs/shot_curve/tr_n16", "kind": "label"},
+ {"name": "Qwen3.8 1-shot", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-shot-curve-20261129/outputs/shot_curve/tr_n1", "kind": "label"},
+ {"name": "Qwen3.8 0-shot (v3 twin)", "dir": "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-shot-curve-20261129/outputs/shot_curve/tr_n0", "kind": "label"}]

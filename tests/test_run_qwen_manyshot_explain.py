@@ -41,7 +41,8 @@ def _subjects(n, splits=None):
 
 
 def test_prompt_has_advisor_sentence_label_rules_and_explanation_first_format():
-    for ds, rule in (("daic", "PHQ-8 >= 10"), ("turkish", "BDI >= 17")):
+    for ds, rule in (("daic", "PHQ-8 >= 10"), ("turkish", "BDI >= 17"), ("d3tec", "PHQ-9 >= 10"),
+                     ("androids", "DSM-5"), ("cmdc", "DSM-IV")):
         sp = pv.system_prompt(ds)
         assert "Base your answer on the examples in the prompt and explain your answer." in sp
         assert rule in sp
@@ -541,3 +542,135 @@ def test_ozy183_manyshot_and_rubric_end_to_end(tmp_path, monkeypatch):
     assert len(tasks) == 8 and all(t["shots"] == [] for t in tasks)
     with pytest.raises(ValueError, match="DAIC only"):
         mod.build_tasks("turkish", _subjects(3), 0, "rubric_v2_exclude")
+
+
+# --------------------------------------------------------------------------- shot-count curve (papermaxxing)
+
+
+def test_n_shots_takes_a_prefix_of_the_same_fixed_order():
+    subs = _subjects(20, lambda i: "test" if i < 5 else ("train" if i < 15 else "val"))
+    full = mod.build_tasks("daic", subs, shot_seed=0)
+    for n in (0, 4, 15):
+        tasks = mod.build_tasks("daic", subs, shot_seed=0, n_shots=n)
+        assert [s["subject_id"] for s in tasks[0]["shots"]] == [s["subject_id"] for s in full[0]["shots"][:n]]
+        assert all(t["shots"] == tasks[0]["shots"] for t in tasks)
+    with pytest.raises(ValueError):
+        mod.build_tasks("daic", subs, shot_seed=0, n_shots=16)
+
+
+def test_turkish_n_shots_is_a_lopo_prefix_without_the_target():
+    subs = _subjects(8)
+    full = mod.build_tasks("turkish", subs, shot_seed=0)
+    for n in (0, 1, 3, 7):
+        tasks = mod.build_tasks("turkish", subs, shot_seed=0, n_shots=n)
+        for t, f in zip(tasks, full):
+            assert t["target"] == f["target"] and t["shots"] == f["shots"][:n]
+            assert t["target"]["subject_id"] not in {s["subject_id"] for s in t["shots"]}
+            assert len(t["shots"]) == n
+    with pytest.raises(ValueError):
+        mod.build_tasks("turkish", subs, shot_seed=0, n_shots=8)
+
+
+def test_zero_shot_twin_prompt_drops_only_the_example_parts():
+    zs, ms = pv.system_prompt_zeroshot("daic"), pv.system_prompt("daic")
+    assert "example" not in zs.lower() and "Explain your answer." in zs
+    assert "PHQ-8 >= 10" in zs and zs.index('"explanation"') < zs.index('"label"')
+    assert ms.split("\n\n")[0] == zs.split("\n\n")[0]  # same study + dataset context
+    assert pv.system_with_shots("daic", []) == zs
+    sysp, user = mod.prompt_texts("daic", {"shots": [], "target": {"text": "t"}})
+    assert sysp == zs and user.startswith("### Participant (classify this one)")
+    sysp, user = mod.prompt_texts("daic", {"shots": [{"text": "a", "label": 1}], "target": {"text": "t"}})
+    assert sysp.startswith(ms) and user.startswith("### Final participant")
+
+
+# --------------------------------------------------------------------------- LoRA-fold protocol (2026-12-01)
+
+
+def _write_folds(path: Path, dataset_key: str, ids: list[str], labels: dict[str, int], k: int = 3):
+    lines = ["fold,dataset,corpus,language,subject_id,label,label_text,role,daic_devpool_cv_holdout_fold"]
+    for fold in range(k):
+        for n, sid in enumerate(ids):
+            role = "test" if n % k == fold else "train"
+            lines.append(f"{fold},{dataset_key},C,L,{sid},{labels[sid]},x,{role},")
+    lines.append("0,other,C,L,zzz,1,x,test,")  # other corpora are ignored
+    path.write_text("\n".join(lines) + "\n")
+
+
+def test_fold_tasks_use_only_the_fold_train_subjects_in_one_order(tmp_path):
+    subjects = _subjects(12)
+    ids = sorted(subjects)
+    path = tmp_path / "folds.csv"
+    _write_folds(path, "cmdc", ids, {s: subjects[s]["label"] for s in ids})
+    folds = mod.load_folds(path, "cmdc", subjects)
+    tasks = mod.build_fold_tasks(subjects, folds, 0)
+    assert [t["fold"] for t in tasks] == sorted(t["fold"] for t in tasks)  # grouped by fold
+    order = [s["subject_id"] for s in tasks[0]["shots"]]
+    for t in tasks:
+        shot_ids = [s["subject_id"] for s in t["shots"]]
+        held = {s for s in ids if folds[s]["fold"] == t["fold"]}
+        assert set(shot_ids) == set(ids) - held and t["target"]["subject_id"] in held
+        if t["fold"] == tasks[0]["fold"]:
+            assert shot_ids == order  # one shared prefix per fold
+    two = mod.build_fold_tasks(subjects, folds, 0, n_shots=2)
+    assert all([s["subject_id"] for s in t["shots"]] == [s["subject_id"] for s in full["shots"]][:2]
+               for t, full in zip(two, tasks))
+    with pytest.raises(ValueError, match="n-shots"):
+        mod.build_fold_tasks(subjects, folds, 0, n_shots=9)
+
+
+def test_load_folds_rejects_label_mismatch_and_missing_subjects(tmp_path):
+    subjects = _subjects(6)
+    ids = sorted(subjects)
+    path = tmp_path / "folds.csv"
+    labels = {s: subjects[s]["label"] for s in ids}
+    _write_folds(path, "d3tec", ids, {**labels, ids[0]: 1 - labels[ids[0]]})
+    with pytest.raises(ValueError, match="label differs"):
+        mod.load_folds(path, "d3tec", subjects)
+    _write_folds(path, "d3tec", ids[:-1], labels)
+    with pytest.raises(ValueError, match="subjects differ"):
+        mod.load_folds(path, "d3tec", subjects)
+
+
+def test_load_harmonized_builds_subject_text_from_natural_units():
+    rows = [
+        {"dataset": "d3tec", "subject_id": "001", "response_id": "001_p1", "sample_id": "001_p1_s0", "prompt_id": "1",
+         "segment_index": "0", "label": "0", "full_response_transcript": "second"},
+        {"dataset": "d3tec", "subject_id": "001", "response_id": "001_p0", "sample_id": "001_p0_s0", "prompt_id": "0",
+         "segment_index": "0", "label": "0", "full_response_transcript": "first"},
+        {"dataset": "d3tec", "subject_id": "001", "response_id": "001_p0", "sample_id": "001_p0_s1", "prompt_id": "0",
+         "segment_index": "1", "label": "0", "full_response_transcript": "first"},
+    ]
+    subj = mod.load_harmonized(rows, "d3tec")
+    assert subj["001"]["text"] == "first\nsecond" and subj["001"]["label"] == 0
+    with pytest.raises(ValueError, match="Unexpected dataset"):
+        mod.load_harmonized(rows, "cmdc")
+
+
+def test_main_folds_end_to_end_fold_mean_metrics(tmp_path, monkeypatch):
+    import transformers
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest = tmp_path / "m.jsonl"
+    ids = [f"HC{i:02d}" for i in range(6)]
+    with manifest.open("w") as f:
+        for i, sid in enumerate(ids):
+            f.write(json.dumps({"dataset": "cmdc", "subject_id": sid, "sample_id": f"{sid}_Q1", "question_id": "Q1",
+                                "label": int(i % 2 == 0), "transcript": f"words of {sid}"}) + "\n")
+    folds = tmp_path / "folds.csv"
+    _write_folds(folds, "cmdc", ids, {sid: int(i % 2 == 0) for i, sid in enumerate(ids)})
+    FakeGenerator.answers = {sid: '{"explanation": "e", "label": "%s"}' % ("Depressed" if i % 2 == 0 else "Non-depressed")
+                             for i, sid in enumerate(ids)}
+    FakeGenerator.answers[ids[0]] = '{"explanation": "e", "label": "Non-depressed"}'  # one error in fold 0
+    out = tmp_path / "out"
+    base = ["--dataset", "cmdc", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--out-dir", str(out),
+            "--allow-other-manifest"]
+    with pytest.raises(SystemExit, match="needs --protocol folds"):
+        mod.main(base, generator_factory=FakeGenerator)
+    mod.main(base + ["--protocol", "folds", "--folds-csv", str(folds)], generator_factory=FakeGenerator)
+    recs = [json.loads(line) for line in (out / "responses.jsonl").read_text().splitlines()]
+    assert all("fold" in r and r["subject_id"] not in r["example_subjects"] for r in recs)
+    m = json.loads((out / "metrics.json").read_text())
+    assert m["n_folds"] == 3 and m["complete"]
+    per = [m["per_fold"][k]["macro_f1"] for k in ("0", "1", "2")]
+    assert per[1] == per[2] == 1.0 and per[0] < 1.0
+    assert m["fold_mean_macro_f1"] == pytest.approx(sum(per) / 3, abs=1e-4)
