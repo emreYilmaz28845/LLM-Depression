@@ -55,14 +55,23 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from experiments.manyshot_claude import run_claude_manyshot as claude_prompts  # noqa: E402
 from experiments.manyshot_qwen_explain.prompt_v3 import (  # noqa: E402
-    LABEL_TEXT, LABEL_VALUE_START, PROMPT_VERSION, cited_examples, parse_answer, system_prompt,
+    LABEL_TEXT, LABEL_VALUE_START, PROMPT_VERSION, cited_examples, parse_answer, parse_confidence, system_prompt,
     system_prompt_zeroshot, system_with_shots, target_block,
 )
+from experiments.manyshot_qwen_explain import ozy183, prompt_rubric  # noqa: E402
 
 # Prompts: v3_advisor = many-shot with explanation (this module's main protocol). zeroshot_phq8 = the
 # Claude zero-shot v4 prompt imported unchanged (eight PHQ-8 item scores 0-3, label = sum >= 10), DAIC only,
 # so Qwen and Opus see byte-identical text.
-PROMPTS = ("v3_advisor", "zeroshot_phq8")
+# rubric_v1 = Opus-induced rubric + one transcript, no examples (prompt_rubric.py); DAIC test 47 or all Turkish.
+# OZY-183 (DAIC only, PHQ-8 8-12 = not confident): v3_fourclass / v3_exclude = v3_advisor with four-class example
+# labels (answer adds "confidence") or with the not-confident examples removed; rubric_v2_fourclass / rubric_v2_exclude
+# = rubrics Opus wrote from the same two example variants.
+PROMPTS = ("v3_advisor", "zeroshot_phq8", "rubric_v1", "v3_fourclass", "v3_exclude", "rubric_v2_fourclass",
+           "rubric_v2_exclude")
+RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude")
+MANYSHOT_VARIANT = {"v3_fourclass": "fourclass", "v3_exclude": "exclude"}
+FOURCLASS_PROMPTS = ("v3_fourclass", "rubric_v2_fourclass")
 
 # Reference manifests of the frozen Qwen3.8 text runs (extraction_metadata manifest_file_sha256).
 REFERENCE_MANIFEST_SHA256 = {
@@ -242,12 +251,28 @@ def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt:
         splits = (DAIC_EVAL_SPLIT,) if targets_split == "test" else DAIC_SHOT_SPLITS
         targets = sorted((s for s in subjects.values() if s["split"] in splits), key=lambda s: int(s["subject_id"]))
         return [{"target": t, "shots": []} for t in targets]
+    if prompt in RUBRIC_PROMPTS:
+        if prompt != "rubric_v1" and dataset != "daic":
+            raise ValueError("OZY-183 rubrics are DAIC only.")
+        if dataset == "daic":
+            splits = (DAIC_EVAL_SPLIT,) if targets_split == "test" else DAIC_SHOT_SPLITS
+            targets = sorted((s for s in subjects.values() if s["split"] in splits),
+                             key=lambda s: int(s["subject_id"]))
+        else:
+            if targets_split != "test":
+                raise ValueError("--targets traindev is DAIC only.")
+            targets = sorted(subjects.values(), key=lambda s: s["subject_id"])
+        return [{"target": t, "shots": []} for t in targets]
+    if prompt in MANYSHOT_VARIANT and dataset != "daic":
+        raise ValueError("OZY-183 variants are DAIC only.")
     if targets_split != "test":
         raise ValueError("--targets traindev needs the zero-shot prompt: train+dev are the many-shot examples.")
     if dataset == "daic":
         shots = sorted((s for s in subjects.values() if s["split"] in DAIC_SHOT_SPLITS),
                        key=lambda s: s["subject_id"])
         random.Random(shot_seed).shuffle(shots)
+        if prompt in MANYSHOT_VARIANT:  # same shuffled order as v3_advisor, then the variant's selection
+            shots = ozy183.select_shots(shots, MANYSHOT_VARIANT[prompt])
         if n_shots is not None:  # shot-count curve: the first n of the same fixed order (nested sets)
             if not 0 <= n_shots <= len(shots):
                 raise ValueError(f"--n-shots must be in 0..{len(shots)}.")
@@ -305,7 +330,10 @@ def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[
     if prompt == "zeroshot_phq8":
         return (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4,
                 claude_prompts.target_block(task["target"], zero_shot=True))
-    return system_with_shots(dataset, task["shots"]), target_block(task["target"], zero_shot=not task["shots"])
+    if prompt in RUBRIC_PROMPTS:
+        return prompt_rubric.system_prompt(dataset, prompt), prompt_rubric.target_block(task["target"])
+    return (system_with_shots(dataset, task["shots"], MANYSHOT_VARIANT.get(prompt)),
+            target_block(task["target"], zero_shot=not task["shots"]))
 
 
 def plan(dataset: str, tasks: list[dict], renderer: Renderer, prompt: str = "v3_advisor") -> list[dict]:
@@ -329,7 +357,7 @@ def plan(dataset: str, tasks: list[dict], renderer: Renderer, prompt: str = "v3_
                     raise AssertionError("Shared prefix does not tokenize as a prefix.")
         planned.append({**task, "system_sha256": key, "prefix_ids": prefix, "suffix_ids": suffix,
                         "prefix_sha256": sha256_ids(prefix)})
-    if dataset == "daic" and len({p["prefix_sha256"] for p in planned}) != 1:
+    if (dataset == "daic" or prompt in RUBRIC_PROMPTS) and len({p["prefix_sha256"] for p in planned}) != 1:
         raise AssertionError("DAIC tasks must share one prefix.")
     if planned and "fold" in planned[0]:
         per_fold = defaultdict(set)
@@ -484,6 +512,32 @@ def metrics(records: list[dict]) -> dict:
     return out
 
 
+def rubric_rule_metrics(records: list[dict]) -> dict:
+    """Secondary rubric results: the rubric's decision rule applied in code, and the rule total as a score."""
+    rule = metrics([{**r, "pred": r.get("rule_pred"), "label_margin": None} for r in records])
+    rule["n_invalid_criteria"] = rule.pop("invalid")
+    out = {"rule_label": rule,
+           "rule_vs_generated_label_agree": sum(r.get("rule_pred") == r["pred"] for r in records),
+           "model_total_matches_rule_total": sum(r.get("model_total") is not None
+                                                 and r.get("model_total") == r.get("rule_total") for r in records)}
+    y = [r["label"] for r in records]
+    totals = [r.get("rule_total") for r in records]
+    if all(t is not None for t in totals) and len(set(y)) == 2:
+        out["auroc_rule_total"] = round(_auroc(y, totals), 4)
+    return out
+
+
+def confidence_metrics(records: list[dict]) -> dict:
+    """Four-class view: stated confidence vs correctness and vs the PHQ-8 band (if PHQ-8 is known)."""
+    out: dict[str, Any] = {"missing": sum(r.get("confidence") is None for r in records)}
+    for c in ("confident", "not confident"):
+        rs = [r for r in records if r.get("confidence") == c]
+        out[c] = {"n": len(rs), "correct": sum(r["pred"] == r["label"] for r in rs)}
+        if rs and all("phq8" in r for r in rs):
+            out[c]["in_band"] = sum(not ozy183.confident(r["phq8"]) for r in rs)
+    return out
+
+
 # --------------------------------------------------------------------------- main
 
 
@@ -517,6 +571,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--check-determinism", type=int, default=0,
                    help="For the first N targets decode twice from the prefix cache and compare.")
     p.add_argument("--no-label-scores", action="store_true")
+    p.add_argument("--phq-dir", type=Path, default=ozy183.DEFAULT_PHQ_DIR,
+                   help="Official AVEC2017 split csv files (PHQ-8 scores); OZY-183 prompts only.")
     p.add_argument("--time-budget-min", type=float, default=0,
                    help="Stop cleanly (before starting a target) when elapsed time since start plus 1.15x the "
                         "slowest target so far would pass this many minutes; rerun with the same --out-dir to "
@@ -564,6 +620,8 @@ def main(argv=None, generator_factory=None) -> None:
     folds_protocol = args.protocol == "folds"
     if args.dataset in HARMONIZED_NAME and not folds_protocol:
         raise SystemExit(f"--dataset {args.dataset} needs --protocol folds.")
+    if args.prompt in MANYSHOT_VARIANT or args.prompt in ("rubric_v2_fourclass", "rubric_v2_exclude"):
+        ozy183.attach_phq(subjects, args.phq_dir)
     if folds_protocol:
         if args.dataset == "daic" or args.prompt != "v3_advisor" or args.targets != "test":
             raise SystemExit("--protocol folds: turkish/androids/cmdc/d3tec with v3_advisor only.")
@@ -578,8 +636,12 @@ def main(argv=None, generator_factory=None) -> None:
         tasks = build_tasks(args.dataset, subjects, args.shot_seed, args.prompt, args.targets, args.n_shots)
     zs_phq8 = args.prompt == "zeroshot_phq8"
     zs_v3 = args.n_shots == 0
+    rubric = args.prompt in RUBRIC_PROMPTS
+    fourclass = args.prompt in FOURCLASS_PROMPTS
     sys_text = (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else
-                system_prompt_zeroshot(args.dataset) if zs_v3 else system_prompt(args.dataset))
+                prompt_rubric.system_prompt(args.dataset, args.prompt) if rubric else
+                system_prompt_zeroshot(args.dataset) if zs_v3 else
+                system_prompt(args.dataset, MANYSHOT_VARIANT.get(args.prompt)))
     if args.limit:
         tasks = tasks[:args.limit]
 
@@ -605,10 +667,14 @@ def main(argv=None, generator_factory=None) -> None:
         planned = plan(args.dataset, tasks, renderer, args.prompt)
         prompt_tokens = [len(p["prefix_ids"]) + len(p["suffix_ids"]) for p in planned]
         info = {
-            "experiment": "Qwen3.8-27B many-shot with generated explanation (advisor prompt)",
+            "experiment": ("Qwen3.8-27B with the Opus rubric (no examples)" if rubric else
+                           "Qwen3.8-27B many-shot with generated explanation (advisor prompt)"),
             "dataset": args.dataset,
             "protocol": (f"zero-shot PHQ-8 item scores (label = sum >= 10), official {args.targets} subjects"
                          if zs_phq8 else
+                         f"{args.prompt} (Opus rubric from DAIC train+dev) + one transcript, no examples; "
+                         + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
+                         if rubric else
                          ("official train+dev shots (fixed order), official test targets" if args.n_shots is None
                           else f"first {args.n_shots} official train+dev shots (fixed order), official test targets")
                          if args.dataset == "daic"
@@ -618,8 +684,10 @@ def main(argv=None, generator_factory=None) -> None:
                          else ("LOPO: each participant classified after the other 119" if args.n_shots is None
                                else f"LOPO: each participant classified after the first {args.n_shots} of the other "
                                     "119 (fixed order, target removed)")),
-            "prompt_version": ("claude_zeroshot_v4" if zs_phq8 else f"{PROMPT_VERSION}_zeroshot" if zs_v3
-                               else PROMPT_VERSION), "system_prompt": sys_text, "n_shots_arg": args.n_shots,
+            "prompt_version": ("claude_zeroshot_v4" if zs_phq8 else args.prompt if rubric
+                               else f"{PROMPT_VERSION}_zeroshot" if zs_v3
+                               else PROMPT_VERSION if args.prompt == "v3_advisor" else args.prompt),
+            "system_prompt": sys_text, "n_shots_arg": args.n_shots,
             "shot_label_counts": {LABEL_TEXT[k]: sum(s["label"] == k for s in tasks[0]["shots"]) for k in (1, 0)},
             "system_prompt_sha256": sha256_text(sys_text), "targets": args.targets,
             "manifest": str(args.manifest.resolve()), "manifest_sha256": manifest_sha,
@@ -640,7 +708,13 @@ def main(argv=None, generator_factory=None) -> None:
             "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "versions": {"python": platform.python_version()},
         }
-        if args.dataset == "daic" and not zs_phq8:
+        if rubric:
+            info["rubric_sha256"] = prompt_rubric.RUBRICS[args.prompt][1]
+        if args.prompt in MANYSHOT_VARIANT or args.prompt in ("rubric_v2_fourclass", "rubric_v2_exclude"):
+            info["ozy183"] = {"band_not_confident": list(ozy183.BAND), "phq_dir": str(args.phq_dir),
+                              "example_class_counts": ozy183.shot_counts(planned[0]["shots"])
+                              if planned[0]["shots"] else None}
+        if args.dataset == "daic" and not zs_phq8 and not rubric:
             info["example_subjects"] = [s["subject_id"] for s in planned[0]["shots"]]
         print("PLAN", json.dumps({k: v for k, v in info.items() if k not in ("system_prompt", "example_subjects")}),
               flush=True)
@@ -680,8 +754,11 @@ def main(argv=None, generator_factory=None) -> None:
             t_gen = time.time() - t0 - t_prefix
             answer = tok.decode([i for i in gen_ids if i not in eos], skip_special_tokens=False)
             items = None
+            crit, model_total = None, None
             if zs_phq8:
                 pred, explanation, items = claude_prompts.parse_items_answer(answer)
+            elif rubric:
+                pred, explanation, crit, model_total = prompt_rubric.parse_answer(answer)
             else:
                 pred, explanation = parse_answer(answer)
             margin, scores = None, None
@@ -707,7 +784,7 @@ def main(argv=None, generator_factory=None) -> None:
                 checks.append({"subject_id": sid, **check})
                 print("CHECK", json.dumps(checks[-1]), flush=True)
             shot_ids = [s["subject_id"] for s in p["shots"]]
-            cites = [] if zs_phq8 else cited_examples(explanation)
+            cites = [] if zs_phq8 or rubric else cited_examples(explanation)
             rec = {"subject_id": sid, "label": p["target"]["label"], "score": p["target"]["score"],
                    "pred": pred, "pred_text": LABEL_TEXT.get(pred, "INVALID"), "explanation": explanation,
                    "raw_answer": answer, "finished": finished, "n_generated_tokens": len(gen_ids),
@@ -723,6 +800,14 @@ def main(argv=None, generator_factory=None) -> None:
                 rec["peak_gpu_gb"] = gen.peak_gb()
             if zs_phq8:
                 rec["phq8_items"], rec["phq8_total"] = items, (sum(items) if items is not None else None)
+            if rubric:
+                rule_pred, rule_total = (prompt_rubric.rule_label(crit) if args.prompt == "rubric_v1"
+                                         else (None, None))
+                rec.update(criteria_scores=crit, model_total=model_total, rule_total=rule_total, rule_pred=rule_pred)
+            if fourclass:
+                rec["confidence"] = parse_confidence(answer)
+            if "phq8" in p["target"]:
+                rec["phq8"] = p["target"]["phq8"]
             if args.dataset != "daic":
                 rec["example_subjects"] = shot_ids
             if "fold" in p:
@@ -749,6 +834,15 @@ def main(argv=None, generator_factory=None) -> None:
                              "pooled subject-level, one generated answer per subject (INVALID = wrong)"),
              **metrics(records), "complete": len(records) == len(targets),
              "unfinished_answers": sum(not r["finished"] for r in records)}
+        if args.prompt == "rubric_v1":
+            m["rubric_rule_secondary"] = rubric_rule_metrics(records)
+        elif rubric:
+            tot = [r.get("model_total") for r in records]
+            m["n_model_total_missing"] = sum(x is None for x in tot)
+            if all(x is not None for x in tot) and len({r["label"] for r in records}) == 2:
+                m["auroc_model_total"] = round(_auroc([r["label"] for r in records], tot), 4)
+        if fourclass:
+            m["ozy183_confidence"] = confidence_metrics(records)
         if folds_protocol:
             m.update(fold_mean_metrics(records))
         (out / "metrics.json").write_text(json.dumps(m, indent=1))

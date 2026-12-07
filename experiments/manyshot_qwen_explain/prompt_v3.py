@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import re
 
+from experiments.manyshot_qwen_explain import ozy183
+
 PROMPT_VERSION = "v3_advisor"
 ADVISOR_SENTENCE = "Base your answer on the examples in the prompt and explain your answer."
 LABEL_TEXT = {1: "Depressed", 0: "Non-depressed"}
@@ -56,17 +58,34 @@ DATASET_CONTEXT = {
 }
 
 
-def system_prompt(dataset: str) -> str:
-    """Instructions only (the shot block is appended after them)."""
+FOURCLASS_FORMAT = (
+    "Answer with exactly one JSON object and nothing else, with the explanation first:\n"
+    '{"explanation": "<3-6 sentences>", "confidence": "confident" or "not confident", '
+    '"label": "Depressed" or "Non-depressed"}\n'
+    'The label must be exactly "Depressed" or "Non-depressed"; say in "confidence" whether this participant is a '
+    "confident case or a not-confident case near the cut-off, as in the examples.\n"
+    "You may refer to the labelled examples by their number."
+)
+
+
+def system_prompt(dataset: str, variant: str | None = None) -> str:
+    """Instructions only (the shot block is appended after them). ``variant``: OZY-183 (DAIC only)."""
+    if variant is not None and dataset != "daic":
+        raise ValueError("OZY-183 variants are DAIC only (PHQ-8 band).")
+    answer_format = (
+        "Answer with exactly one JSON object and nothing else, with the explanation first:\n"
+        '{"explanation": "<3-6 sentences>", "label": "Depressed" or "Non-depressed"}\n'
+        "You may refer to the labelled examples by their number."
+    ) if variant != "fourclass" else FOURCLASS_FORMAT
     return (
         "You are assisting a research study on depression screening from interview transcripts. "
         + DATASET_CONTEXT[dataset] + "\n\n"
         "You will first see numbered labelled examples: transcripts of other participants of this "
-        "study, each followed by that participant's true label. Then classify the final participant.\n\n"
+        "study, each followed by that participant's true label. "
+        + (ozy183.note(variant) + " " if variant else "")
+        + "Then classify the final participant.\n\n"
         + ADVISOR_SENTENCE + "\n\n"
-        "Answer with exactly one JSON object and nothing else, with the explanation first:\n"
-        '{"explanation": "<3-6 sentences>", "label": "Depressed" or "Non-depressed"}\n'
-        "You may refer to the labelled examples by their number."
+        + answer_format
     )
 
 
@@ -84,17 +103,32 @@ def system_prompt_zeroshot(dataset: str) -> str:
     )
 
 
-def shot_block(shots: list[dict]) -> str:
+def shot_block(shots: list[dict], variant: str | None = None) -> str:
     parts = ["LABELLED EXAMPLES"]
     for i, s in enumerate(shots, 1):
-        parts.append(f"### Example {i}\nTranscript:\n{s['text']}\nLabel: {LABEL_TEXT[s['label']]}")
+        lab = ozy183.label_text(s, variant) if variant else LABEL_TEXT[s["label"]]
+        parts.append(f"### Example {i}\nTranscript:\n{s['text']}\nLabel: {lab}")
     return "\n\n".join(parts)
 
 
-def system_with_shots(dataset: str, shots: list[dict]) -> str:
+def system_with_shots(dataset: str, shots: list[dict], variant: str | None = None) -> str:
     if not shots:
         return system_prompt_zeroshot(dataset)
-    return system_prompt(dataset) + "\n\n" + shot_block(shots)
+    return system_prompt(dataset, variant) + "\n\n" + shot_block(shots, variant)
+
+
+def parse_confidence(text: str) -> str | None:
+    """'confident' / 'not confident' from the last JSON object with a valid label (four-class prompts)."""
+    dec = json.JSONDecoder()
+    for i in reversed([m.start() for m in re.finditer(r"\{", text)]):
+        try:
+            obj, _ = dec.raw_decode(text[i:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and TEXT_LABEL.get(str(obj.get("label", "")).strip().lower()) is not None:
+            c = str(obj.get("confidence", "")).strip().lower()
+            return c if c in ("confident", "not confident") else None
+    return None
 
 
 def target_block(target: dict, zero_shot: bool = False) -> str:
