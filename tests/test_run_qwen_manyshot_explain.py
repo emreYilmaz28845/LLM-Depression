@@ -689,13 +689,19 @@ def test_main_daic_cv_folds_manyshot_fourclass_and_zero_shot(tmp_path, monkeypat
     FakeGenerator.answers = {s: '{"explanation": "e", "confidence": "confident", "label": "Depressed"}' for s in ids}
     base = ["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--allow-other-manifest",
             "--protocol", "folds", "--folds-csv", str(folds), "--phq-dir", str(phq)]
-    for name, extra in (("ms", []), ("four", ["--prompt", "v3_fourclass"]), ("zero", ["--n-shots", "0"])):
+    runs = (("ms", []), ("four", ["--prompt", "v3_fourclass"]), ("zero", ["--n-shots", "0"]),
+            ("ms_cap", ["--n-shots", "5"]), ("four_cap", ["--prompt", "v3_fourclass", "--n-shots", "5"]))
+    n_ex = {"zero": 0, "ms_cap": 5, "four_cap": 5}
+    for name, extra in runs:
         out = tmp_path / name
         mod.main(base + ["--out-dir", str(out)] + extra, generator_factory=FakeGenerator)
         recs = [json.loads(line) for line in (out / "responses.jsonl").read_text().splitlines()]
         assert sorted(r["subject_id"] for r in recs) == ids  # every subject is a target once (CV over all)
         assert all(r["subject_id"] not in r["example_subjects"] for r in recs)
-        assert all(len(r["example_subjects"]) == (0 if name == "zero" else 8) for r in recs)
+        assert all(len(r["example_subjects"]) == n_ex.get(name, 8) for r in recs)
         assert json.loads((out / "metrics.json").read_text())["n_folds"] == 3
     with pytest.raises(SystemExit, match="v3_fourclass \\(DAIC CV\\)"):
         mod.main(base + ["--out-dir", str(tmp_path / "bad"), "--prompt", "v3_exclude"], generator_factory=FakeGenerator)
+    with pytest.raises(SystemExit, match="--n-shots needs"):
+        mod.main(base + ["--out-dir", str(tmp_path / "bad0"), "--prompt", "v3_fourclass", "--n-shots", "0"],
+                 generator_factory=FakeGenerator)

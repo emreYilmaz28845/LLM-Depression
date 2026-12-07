@@ -562,7 +562,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--shot-seed", type=int, default=0)
     p.add_argument("--prompt", choices=PROMPTS, default="v3_advisor")
     p.add_argument("--n-shots", type=int, default=None,
-                   help="v3_advisor only: use the first N shots of the fixed order (0 = zero-shot twin prompt). "
+                   help="v3_advisor (and v3_fourclass N>0 for DAIC CV): use the first N shots of the fixed order (0 = zero-shot twin prompt). "
                         "DAIC: same N shots for every test subject (default all 142). Turkish LOPO: the first N of "
                         "the fixed order with the target removed (default all 119).")
     p.add_argument("--targets", choices=("test", "traindev"), default="test",
@@ -621,8 +621,10 @@ def main(argv=None, generator_factory=None) -> None:
         raise SystemExit(f"Manifest sha256 {manifest_sha[:12]} is not the {args.dataset} reference "
                          f"({REFERENCE_MANIFEST_SHA256[args.dataset][:12]}).")
     subjects = load_subjects(args.dataset, args.manifest)
-    if args.n_shots is not None and args.prompt != "v3_advisor":
-        raise SystemExit("--n-shots needs --prompt v3_advisor.")
+    fourclass_cv_cap = (args.prompt == "v3_fourclass" and args.protocol == "folds" and args.dataset == "daic"
+                        and args.n_shots is not None and args.n_shots > 0)
+    if args.n_shots is not None and args.prompt != "v3_advisor" and not fourclass_cv_cap:
+        raise SystemExit("--n-shots needs --prompt v3_advisor (or v3_fourclass with N>0 for DAIC CV).")
     folds_protocol = args.protocol == "folds"
     if args.dataset in HARMONIZED_NAME and not folds_protocol:
         raise SystemExit(f"--dataset {args.dataset} needs --protocol folds.")
