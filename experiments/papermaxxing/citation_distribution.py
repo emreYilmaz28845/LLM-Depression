@@ -5,11 +5,12 @@ example's label agrees with the model's decision. Deterministic, no model calls.
 list positions, no subject ids).
 """
 import json
+import os
 import sys
 from collections import Counter
 from pathlib import Path
 
-RUN = Path("/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-manyshot-explain/outputs/qwen_manyshot_explain/full_daic")
+RUN = Path(os.environ.get("RUN", "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-manyshot-explain/outputs/qwen_manyshot_explain/full_daic"))
 MAN = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/explanation_sheet/manifests/daic_manifest.jsonl")
 OUT = Path(sys.argv[2] if len(sys.argv) > 2 else "experiments/papermaxxing/CITATION_DISTRIBUTION.md")
 

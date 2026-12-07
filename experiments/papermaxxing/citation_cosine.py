@@ -10,6 +10,7 @@ most similar example matches the test participant's label (kNN-1 sanity check).
 Prints aggregates only.
 """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -17,7 +18,7 @@ import numpy as np
 from scipy.stats import wilcoxon
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-RUN = Path("/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-manyshot-explain/outputs/qwen_manyshot_explain/full_daic")
+RUN = Path(os.environ.get("RUN", "/home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-manyshot-explain/outputs/qwen_manyshot_explain/full_daic"))
 CACHE = Path("/home/emre/Projects/AudioLLM/LLM-Depression/output_model/frozen_base_standalone_heads/caches/daic/text_only_native/main")
 MAN = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/explanation_sheet/manifests/daic_manifest.jsonl")
 OUT = Path(sys.argv[2] if len(sys.argv) > 2 else "experiments/papermaxxing/CITATION_COSINE.md")
