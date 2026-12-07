@@ -11,6 +11,12 @@ Protocols (agreed with the user, 2026-11-24):
   turkish  LOPO over the 120 pooled_t17 participants: the target is classified after the other 119
            (one prompt per target; both question sets of a participant always travel together).
            Metrics are pooled over the 120 answers (one confusion matrix), not averaged.
+  folds    (--protocol folds, 2026-12-01, Cenk Hoca: compare with LoRA on the same sets) for turkish,
+           androids, cmdc, d3tec: the LoRA outer folds from --folds-csv (fold_assignments.csv; Androids =
+           the merged folds, see configs/README.md "Canonical fold sets"). A target in fold k sees only the
+           train subjects of fold k as shots, in one fixed global order (one shared prefix per fold).
+           Headline = mean over the 5 folds of the per-fold strict metrics (configs/README.md CV rule);
+           pooled metrics are kept as a secondary view.
 
 Text = full transcripts from the reference manifests of the frozen Qwen3.8 text runs (no 4000-char
 cap): DAIC ``full_participant_transcript``; Turkish = the positive-set and negative-set subject
@@ -50,7 +56,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from experiments.manyshot_claude import run_claude_manyshot as claude_prompts  # noqa: E402
 from experiments.manyshot_qwen_explain.prompt_v3 import (  # noqa: E402
     LABEL_TEXT, LABEL_VALUE_START, PROMPT_VERSION, cited_examples, parse_answer, system_prompt,
-    system_with_shots, target_block,
+    system_prompt_zeroshot, system_with_shots, target_block,
 )
 
 # Prompts: v3_advisor = many-shot with explanation (this module's main protocol). zeroshot_phq8 = the
@@ -62,7 +68,16 @@ PROMPTS = ("v3_advisor", "zeroshot_phq8")
 REFERENCE_MANIFEST_SHA256 = {
     "daic": "8d96abc2a411403f0340792c0906cc1d9d9b8bf6c62ab0b07aa081b42894659d",
     "turkish": "a0daf6658f111f113bcf17231a6abbc0b8a472a3d60d9ddf76cd9ff25eb4e089",
+    # extraction_metadata of the frozen Qwen3.8 text_only_native caches (Androids: mergedfolds runtime)
+    "androids": "10173b5e5404fa6c8d4fdfe4a3d0a903896dd1688cd9caf2ccba8ee475fec3b0",
+    "cmdc": "3a8d54eb80472420bba3ccb51081cdc19c5a6cdff45fbc73b6396e0e171a0a74",
+    "d3tec": "39ba372e798c9671418e8882ab9f6a2528a1eb0395c86404e2ae04b345d33107",
 }
+# Canonical LoRA fold membership (configs/README.md "Canonical fold sets").
+REFERENCE_FOLDS_SHA256 = "142dd24e1ac2b732939da79c96161555784f2b2f31e5b6f772d7b7b9cd150549"
+FOLD_DATASET_KEY = {"turkish": "turkish", "androids": "androids_interview", "cmdc": "cmdc", "d3tec": "d3tec"}
+HARMONIZED_NAME = {"androids": "androids_interview", "cmdc": "cmdc", "d3tec": "d3tec"}
+DATASETS = ("daic", "turkish", "androids", "cmdc", "d3tec")
 DAIC_SHOT_SPLITS = ("train", "val")
 DAIC_EVAL_SPLIT = "test"
 TURKISH_CONDITIONS = (("pos_only_t17", "Positive question set"), ("negative_only_t17", "Negative question set"))
@@ -136,17 +151,90 @@ def load_turkish(rows: list[dict]) -> dict[str, dict]:
     return subjects
 
 
+def load_harmonized(rows: list[dict], dataset: str) -> dict[str, dict]:
+    """Androids / CMDC / D3TEC: the subject transcript exactly as the harmonized text-only reference builds it."""
+    from src.data.runtime import _harmonized_subject_transcripts, _ordered_subject_rows  # noqa: PLC0415
+
+    name = HARMONIZED_NAME[dataset]
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        if str(row.get("dataset", "")).lower() != name:
+            raise ValueError(f"Unexpected dataset {row.get('dataset')!r} in a {name} manifest.")
+        grouped[str(row["subject_id"])].append(row)
+    subjects: dict[str, dict] = {}
+    for sid in sorted(grouped):
+        labels = {int(r["label"]) for r in grouped[sid]}
+        if len(labels) != 1:
+            raise ValueError(f"{name} subject {sid}: inconsistent label.")
+        text = _harmonized_subject_transcripts(_ordered_subject_rows(grouped[sid]), name).get(sid, "").strip()
+        subjects[sid] = {"subject_id": sid, "split": "all", "label": labels.pop(), "text": text, "score": None}
+    return subjects
+
+
+def load_folds(path: Path, dataset: str, subjects: dict[str, dict]) -> dict[str, dict]:
+    """fold_assignments.csv -> {subject_id: {"fold": k, "train": set of fold-k train subject ids}}."""
+    import csv  # noqa: PLC0415
+
+    key = FOLD_DATASET_KEY[dataset]
+    test_of: dict[str, int] = {}
+    train: dict[int, set[str]] = defaultdict(set)
+    with path.open(newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            if r["dataset"] != key:
+                continue
+            sid, fold = str(r["subject_id"]), int(r["fold"])
+            if sid in subjects and int(r["label"]) != subjects[sid]["label"]:
+                raise ValueError(f"Fold file label differs from the manifest for {sid}.")
+            if r["role"] == "test":
+                if sid in test_of:
+                    raise ValueError(f"{sid} is held out twice in the fold file.")
+                test_of[sid] = fold
+            elif r["role"] == "train":
+                train[fold].add(sid)
+            else:
+                raise ValueError(f"Unknown role {r['role']!r}.")
+    if set(test_of) != set(subjects):
+        raise ValueError(f"Fold file and manifest subjects differ: {len(set(test_of) ^ set(subjects))} ids.")
+    for fold, members in train.items():
+        held = {s for s, k in test_of.items() if k == fold}
+        if members & held or members | held != set(subjects):
+            raise ValueError(f"Fold {fold}: train/test overlap or incomplete cover.")
+    return {sid: {"fold": k, "train": train[k]} for sid, k in test_of.items()}
+
+
 def load_subjects(dataset: str, manifest: Path) -> dict[str, dict]:
     rows = [json.loads(line) for line in manifest.read_text().splitlines() if line.strip()]
-    subjects = load_daic(rows) if dataset == "daic" else load_turkish(rows)
+    subjects = (load_daic(rows) if dataset == "daic" else load_turkish(rows) if dataset == "turkish"
+                else load_harmonized(rows, dataset))
     for rec in subjects.values():
         if not rec["text"]:
             raise ValueError(f"Subject {rec['subject_id']}: empty transcript.")
     return subjects
 
 
+def build_fold_tasks(subjects: dict[str, dict], folds: dict[str, dict], shot_seed: int,
+                     n_shots: int | None = None) -> list[dict]:
+    """--protocol folds: target in fold k gets the train subjects of fold k, in one fixed global order.
+    Tasks are grouped by fold, so each fold shares one prefix. --n-shots N = the first N of that order."""
+    order = sorted(subjects.values(), key=lambda s: s["subject_id"])
+    random.Random(shot_seed).shuffle(order)
+    min_train = min(len(v["train"]) for v in folds.values())
+    if n_shots is not None and not 0 <= n_shots <= min_train:
+        raise ValueError(f"--n-shots must be in 0..{min_train} (smallest fold train set).")
+    tasks = []
+    for t in sorted(subjects.values(), key=lambda s: (folds[s["subject_id"]]["fold"], s["subject_id"])):
+        train = folds[t["subject_id"]]["train"]
+        shots = [s for s in order if s["subject_id"] in train]
+        if n_shots is not None:
+            shots = shots[:n_shots]
+        if t["subject_id"] in {s["subject_id"] for s in shots}:
+            raise AssertionError("The target is among its own shots.")
+        tasks.append({"target": t, "shots": shots, "fold": folds[t["subject_id"]]["fold"]})
+    return tasks
+
+
 def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt: str = "v3_advisor",
-                targets_split: str = "test") -> list[dict]:
+                targets_split: str = "test", n_shots: int | None = None) -> list[dict]:
     """One task per target: its shots (fixed global order) and nothing of the target among them."""
     if prompt == "zeroshot_phq8":
         if dataset != "daic":
@@ -160,6 +248,10 @@ def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt:
         shots = sorted((s for s in subjects.values() if s["split"] in DAIC_SHOT_SPLITS),
                        key=lambda s: s["subject_id"])
         random.Random(shot_seed).shuffle(shots)
+        if n_shots is not None:  # shot-count curve: the first n of the same fixed order (nested sets)
+            if not 0 <= n_shots <= len(shots):
+                raise ValueError(f"--n-shots must be in 0..{len(shots)}.")
+            shots = shots[:n_shots]
         targets = sorted((s for s in subjects.values() if s["split"] == DAIC_EVAL_SPLIT),
                          key=lambda s: int(s["subject_id"]))
         tasks = [{"target": t, "shots": shots} for t in targets]
@@ -169,6 +261,11 @@ def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt:
         targets = sorted(subjects.values(), key=lambda s: s["subject_id"])
         tasks = [{"target": t, "shots": [s for s in order if s["subject_id"] != t["subject_id"]]}
                  for t in targets]
+        if n_shots is not None:  # LOPO shot-count curve: first n of the same fixed order, target removed
+            if not 0 <= n_shots <= len(order) - 1:
+                raise ValueError(f"--n-shots must be in 0..{len(order) - 1}.")
+            for task in tasks:
+                task["shots"] = task["shots"][:n_shots]
     for task in tasks:
         ids = {s["subject_id"] for s in task["shots"]}
         if task["target"]["subject_id"] in ids:
@@ -208,7 +305,7 @@ def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[
     if prompt == "zeroshot_phq8":
         return (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4,
                 claude_prompts.target_block(task["target"], zero_shot=True))
-    return system_with_shots(dataset, task["shots"]), target_block(task["target"])
+    return system_with_shots(dataset, task["shots"]), target_block(task["target"], zero_shot=not task["shots"])
 
 
 def plan(dataset: str, tasks: list[dict], renderer: Renderer, prompt: str = "v3_advisor") -> list[dict]:
@@ -234,6 +331,12 @@ def plan(dataset: str, tasks: list[dict], renderer: Renderer, prompt: str = "v3_
                         "prefix_sha256": sha256_ids(prefix)})
     if dataset == "daic" and len({p["prefix_sha256"] for p in planned}) != 1:
         raise AssertionError("DAIC tasks must share one prefix.")
+    if planned and "fold" in planned[0]:
+        per_fold = defaultdict(set)
+        for p in planned:
+            per_fold[p["fold"]].add(p["prefix_sha256"])
+        if any(len(v) != 1 for v in per_fold.values()):
+            raise AssertionError("Tasks of one fold must share one prefix.")
     return planned
 
 
@@ -346,6 +449,19 @@ def _auroc(y: list[int], s: list[float]) -> float:
     return wins / (len(pos) * len(neg))
 
 
+def fold_mean_metrics(records: list[dict]) -> dict:
+    """configs/README.md CV rule: unweighted mean over folds of the per-fold strict metrics."""
+    by_fold: dict[int, list[dict]] = defaultdict(list)
+    for r in records:
+        by_fold[int(r["fold"])].append(r)
+    per_fold = {k: metrics(v) for k, v in sorted(by_fold.items())}
+    keys = ("macro_f1", "positive_f1", "uar")
+    return {"n_folds": len(per_fold),
+            **{f"fold_mean_{k}": round(sum(m[k] for m in per_fold.values()) / len(per_fold), 4) for k in keys},
+            "per_fold": {str(k): {kk: m[kk] for kk in (*keys, "n_subjects", "invalid", "confusion")}
+                         for k, m in per_fold.items()}}
+
+
 def metrics(records: list[dict]) -> dict:
     """Pooled subject-level metrics (no sklearn: the MN5 inference venv may lack it)."""
     y = [r["label"] for r in records]
@@ -373,7 +489,11 @@ def metrics(records: list[dict]) -> dict:
 
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--dataset", required=True, choices=("daic", "turkish"))
+    p.add_argument("--dataset", required=True, choices=DATASETS)
+    p.add_argument("--protocol", choices=("default", "folds"), default="default",
+                   help="default: DAIC official test / Turkish LOPO. folds: LoRA outer folds from --folds-csv "
+                        "(required for androids, cmdc, d3tec).")
+    p.add_argument("--folds-csv", type=Path, help="fold_assignments.csv (sha256 checked).")
     p.add_argument("--manifest", required=True, type=Path)
     p.add_argument("--model-dir", required=True, type=Path)
     p.add_argument("--out-dir", required=True, type=Path)
@@ -381,6 +501,10 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="Tests only: skip the reference manifest hash check (never reportable).")
     p.add_argument("--shot-seed", type=int, default=0)
     p.add_argument("--prompt", choices=PROMPTS, default="v3_advisor")
+    p.add_argument("--n-shots", type=int, default=None,
+                   help="v3_advisor only: use the first N shots of the fixed order (0 = zero-shot twin prompt). "
+                        "DAIC: same N shots for every test subject (default all 142). Turkish LOPO: the first N of "
+                        "the fixed order with the target removed (default all 119).")
     p.add_argument("--targets", choices=("test", "traindev"), default="test",
                    help="traindev: score the 142 official train+dev subjects (zeroshot_phq8 only, for calibration).")
     p.add_argument("--max-new-tokens", type=int, default=768)
@@ -435,9 +559,27 @@ def main(argv=None, generator_factory=None) -> None:
         raise SystemExit(f"Manifest sha256 {manifest_sha[:12]} is not the {args.dataset} reference "
                          f"({REFERENCE_MANIFEST_SHA256[args.dataset][:12]}).")
     subjects = load_subjects(args.dataset, args.manifest)
-    tasks = build_tasks(args.dataset, subjects, args.shot_seed, args.prompt, args.targets)
+    if args.n_shots is not None and args.prompt != "v3_advisor":
+        raise SystemExit("--n-shots needs --prompt v3_advisor.")
+    folds_protocol = args.protocol == "folds"
+    if args.dataset in HARMONIZED_NAME and not folds_protocol:
+        raise SystemExit(f"--dataset {args.dataset} needs --protocol folds.")
+    if folds_protocol:
+        if args.dataset == "daic" or args.prompt != "v3_advisor" or args.targets != "test":
+            raise SystemExit("--protocol folds: turkish/androids/cmdc/d3tec with v3_advisor only.")
+        if not args.folds_csv:
+            raise SystemExit("--protocol folds needs --folds-csv.")
+        folds_sha = sha256_file(args.folds_csv)
+        if folds_sha != REFERENCE_FOLDS_SHA256 and not args.allow_other_manifest:
+            raise SystemExit(f"Fold file sha256 {folds_sha[:12]} is not the reference ({REFERENCE_FOLDS_SHA256[:12]}).")
+        tasks = build_fold_tasks(subjects, load_folds(args.folds_csv, args.dataset, subjects), args.shot_seed,
+                                 args.n_shots)
+    else:
+        tasks = build_tasks(args.dataset, subjects, args.shot_seed, args.prompt, args.targets, args.n_shots)
     zs_phq8 = args.prompt == "zeroshot_phq8"
-    sys_text = claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else system_prompt(args.dataset)
+    zs_v3 = args.n_shots == 0
+    sys_text = (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else
+                system_prompt_zeroshot(args.dataset) if zs_v3 else system_prompt(args.dataset))
     if args.limit:
         tasks = tasks[:args.limit]
 
@@ -467,13 +609,24 @@ def main(argv=None, generator_factory=None) -> None:
             "dataset": args.dataset,
             "protocol": (f"zero-shot PHQ-8 item scores (label = sum >= 10), official {args.targets} subjects"
                          if zs_phq8 else
-                         "official train+dev shots (fixed order), official test targets" if args.dataset == "daic"
-                         else "LOPO: each participant classified after the other 119"),
-            "prompt_version": "claude_zeroshot_v4" if zs_phq8 else PROMPT_VERSION, "system_prompt": sys_text,
+                         ("official train+dev shots (fixed order), official test targets" if args.n_shots is None
+                          else f"first {args.n_shots} official train+dev shots (fixed order), official test targets")
+                         if args.dataset == "daic"
+                         else (f"LoRA outer folds (fold_assignments.csv): target in fold k after "
+                               f"{'all' if args.n_shots is None else f'the first {args.n_shots} of the'} fold-k train "
+                               "subjects (fixed global order)") if folds_protocol
+                         else ("LOPO: each participant classified after the other 119" if args.n_shots is None
+                               else f"LOPO: each participant classified after the first {args.n_shots} of the other "
+                                    "119 (fixed order, target removed)")),
+            "prompt_version": ("claude_zeroshot_v4" if zs_phq8 else f"{PROMPT_VERSION}_zeroshot" if zs_v3
+                               else PROMPT_VERSION), "system_prompt": sys_text, "n_shots_arg": args.n_shots,
+            "shot_label_counts": {LABEL_TEXT[k]: sum(s["label"] == k for s in tasks[0]["shots"]) for k in (1, 0)},
             "system_prompt_sha256": sha256_text(sys_text), "targets": args.targets,
             "manifest": str(args.manifest.resolve()), "manifest_sha256": manifest_sha,
             "manifest_is_reference": manifest_sha == REFERENCE_MANIFEST_SHA256[args.dataset],
-            "model_dir": str(args.model_dir), "shot_seed": args.shot_seed,
+            "model_dir": str(args.model_dir), "shot_seed": args.shot_seed, "protocol_arg": args.protocol,
+            "folds_csv": str(args.folds_csv.resolve()) if args.folds_csv else None,
+            "folds_sha256": sha256_file(args.folds_csv) if args.folds_csv else None,
             "decoding": {"greedy": True, "enable_thinking": False, "max_new_tokens": args.max_new_tokens},
             "prefill_chunk": args.prefill_chunk, "n_subjects": len(subjects), "n_targets": len(planned),
             "n_shots": {"min": min(len(p["shots"]) for p in planned),
@@ -570,8 +723,10 @@ def main(argv=None, generator_factory=None) -> None:
                 rec["peak_gpu_gb"] = gen.peak_gb()
             if zs_phq8:
                 rec["phq8_items"], rec["phq8_total"] = items, (sum(items) if items is not None else None)
-            if args.dataset == "turkish":
+            if args.dataset != "daic":
                 rec["example_subjects"] = shot_ids
+            if "fold" in p:
+                rec["fold"] = p["fold"]
             with resp_path.open("a") as f:
                 f.write(json.dumps(rec) + "\n")
             done[sid] = rec
@@ -587,10 +742,15 @@ def main(argv=None, generator_factory=None) -> None:
     records = [done[s] for s in targets if s in done]
     if records and not (shard and len(records) < len(targets)):
         m = {"dataset": args.dataset,
-             "split": (f"official_{args.targets}" if args.dataset == "daic" else "LOPO, all participants"),
-             "aggregation": "pooled subject-level, one generated answer per subject (INVALID = wrong)",
+             "split": (f"official_{args.targets}" if args.dataset == "daic" else
+                       "LoRA outer folds (fold_assignments.csv)" if folds_protocol else "LOPO, all participants"),
+             "aggregation": ("headline = fold mean of per-fold strict metrics; top-level = pooled (secondary)"
+                             if folds_protocol else
+                             "pooled subject-level, one generated answer per subject (INVALID = wrong)"),
              **metrics(records), "complete": len(records) == len(targets),
              "unfinished_answers": sum(not r["finished"] for r in records)}
+        if folds_protocol:
+            m.update(fold_mean_metrics(records))
         (out / "metrics.json").write_text(json.dumps(m, indent=1))
         print(json.dumps(m, indent=1))
 

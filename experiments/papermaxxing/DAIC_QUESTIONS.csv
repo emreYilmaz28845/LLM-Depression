@@ -1,0 +1,128 @@
+question,subjects_asked,pct_all,pct_depressed,pct_non_depressed,median_first_position,clinical_topic
+where are you from originally,183,96.8,96.4,97.0,0.05,
+when was the last time you argued with someone and what was it about,182,96.3,98.2,95.5,0.4,anger / control
+how are you at controlling your temper,176,93.1,96.4,91.7,0.37,anger / control
+how easy is it for you to get a good night's sleep,172,91.0,89.3,91.7,0.63,sleep
+what are you most proud of in your life,171,90.5,92.9,89.5,1.0,self-worth / guilt
+have you been diagnosed with depression,167,88.4,75.0,94.0,0.73,"diagnosis / therapy, mood / feelings"
+so how are you doing today,167,88.4,85.7,89.5,0.02,
+have you ever been diagnosed with p_t_s_d,165,87.3,83.9,88.7,0.69,diagnosis / therapy
+how would your best friend describe you,163,86.2,82.1,88.0,0.86,
+how have you been feeling lately,160,84.7,87.5,83.5,0.67,mood / feelings
+what are some things you really like about l_a,158,83.6,82.1,84.2,0.09,
+is there anything you regret,151,79.9,83.9,78.2,0.9,self-worth / guilt
+what are some things you don't really like about l_a,145,76.7,75.0,77.4,0.12,
+what's your dream job,144,76.2,67.9,79.7,0.29,
+who's someone that's been a positive influence in your life,144,76.2,75.0,76.7,0.6,
+what's one of your most memorable experiences,126,66.7,62.5,68.4,0.35,
+what are you like when you don't sleep well,124,65.6,66.1,65.4,0.66,sleep
+have you noticed any changes in your behavior or thoughts lately,124,65.6,58.9,68.4,0.69,mood / feelings
+hi i'm ellie thanks for coming in today i was created to talk to people in a safe and secure environment i'm not a therapist but i'm here to learn about people and would love to learn about you i'll ask a few questions to get us started and please feel free to tell me anything your answers are totally confidential are you ok with this,124,65.6,51.8,71.4,0.0,diagnosis / therapy
+tell me about the last time you felt really happy,121,64.0,50.0,69.9,0.83,mood / feelings
+can you tell me about that,120,63.5,64.3,63.2,0.42,
+sometimes when i'm feeling tense i turn on the fish tank screensaver hey i know it's not hawaii but it's the best i've got what do you do to relax,119,63.0,51.8,67.7,0.36,mood / feelings
+what advice would you give to yourself ten or twenty years ago,119,63.0,48.2,69.2,0.94,
+what do you enjoy about traveling,118,62.4,44.6,69.9,0.22,
+do you consider yourself more shy or outgoing,117,61.9,48.2,67.7,0.33,
+i'd love to hear about one of your trips,111,58.7,39.3,66.9,0.24,
+what did you study at school,111,58.7,48.2,63.2,0.24,
+i'm sure you can tell by my shoes i'm not much of a world explorer do you travel a lot,111,58.7,42.9,65.4,0.18,
+tell me about a situation that you wish you had handled differently,111,58.7,46.4,63.9,0.47,
+tell me about the hardest decision you've ever had to make,109,57.7,44.6,63.2,0.51,
+how did you decide to do that,105,55.6,60.7,53.4,0.26,
+what are some things you wish you could change about yourself,103,54.5,37.5,61.7,0.88,self-worth / guilt
+what would you say are some of your best qualities,101,53.4,71.4,45.9,0.9,
+how did you feel in that moment,99,52.4,55.4,51.1,0.47,
+tell me about an event or something that you wish you could erase from your memory,97,51.3,33.9,58.6,0.55,self-worth / guilt
+tell me about your relationship with your family,96,50.8,28.6,60.2,0.53,
+how hard is that,95,50.3,46.4,51.9,0.38,
+tell me about something you did recently that you really enjoyed,95,50.3,57.1,47.4,0.92,
+are you still working in that,84,44.4,53.6,40.6,0.25,
+what made you decide to do that,77,40.7,37.5,42.1,0.42,
+what's something you feel guilty about,72,38.1,23.2,44.4,0.48,self-worth / guilt
+how easy was it for you to get used to living in l_a,70,37.0,37.5,36.8,0.15,
+what got you to seek help,66,34.9,71.4,19.5,0.69,diagnosis / therapy
+how often do you go back to your hometown,64,33.9,30.4,35.3,0.1,
+how close are you to your family,61,32.3,37.5,30.1,0.44,
+how do you cope with them,61,32.3,44.6,27.1,0.65,
+how long ago were you diagnosed,61,32.3,64.3,18.8,0.66,diagnosis / therapy
+do you still go to therapy now,61,32.3,66.1,18.0,0.73,diagnosis / therapy
+can you give me an example of that,60,31.7,33.9,30.8,0.52,
+what are some things that make you really mad,60,31.7,42.9,27.1,0.33,
+when was the last time you felt really happy,58,30.7,46.4,24.1,0.84,mood / feelings
+what advice would you give yourself ten or twenty years ago,58,30.7,48.2,23.3,0.91,
+when did you move to l_a,58,30.7,28.6,31.6,0.07,
+are you happy you did that,57,30.2,30.4,30.1,0.31,
+how does it compare to l_a,57,30.2,26.8,31.6,0.12,
+have you ever served in the military,54,28.6,39.3,24.1,0.52,
+when was the last time that happened,54,28.6,39.3,24.1,0.58,
+tell me about a time when someone made you feel really badly about yourself,54,28.6,10.7,36.1,0.89,
+do you travel a lot,53,28.0,41.1,22.6,0.21,
+are you okay with this,52,27.5,46.4,19.5,0.0,
+what'd you study at school,51,27.0,42.9,20.3,0.17,
+do you consider yourself an introvert,51,27.0,41.1,21.1,0.26,
+tell me how you spend your ideal weekend,49,25.9,28.6,24.8,0.92,
+tell me more about that,48,25.4,33.9,21.8,0.49,
+what are some things that usually put you in a good mood,48,25.4,28.6,24.1,0.95,mood / feelings
+why did you move to l_a,47,24.9,23.2,25.6,0.13,
+are they triggered by something,46,24.3,55.4,11.3,0.65,
+what do you do when you're annoyed,45,23.8,39.3,17.3,0.33,anger / control
+has that gotten you in trouble,44,23.3,26.8,21.8,0.46,
+what do you do to relax,42,22.2,33.9,17.3,0.31,
+do you find it easy to be a parent,42,22.2,32.1,18.0,0.43,
+what's the hardest thing about being a parent,39,20.6,30.4,16.5,0.45,
+could you have done anything to avoid it,38,20.1,16.1,21.8,0.62,
+what do you do now,37,19.6,32.1,14.3,0.22,
+what's the best thing about being a parent,37,19.6,30.4,15.0,0.45,
+what sort of changes have you noticed since you've been going to therapy,36,19.0,37.5,11.3,0.8,diagnosis / therapy
+do you feel like therapy is useful,32,16.9,23.2,14.3,0.79,diagnosis / therapy
+what are some things you like to do for fun,30,15.9,19.6,14.3,0.45,
+why'd you move to l_a,29,15.3,16.1,15.0,0.06,
+why did you stop,29,15.3,32.1,8.3,0.73,
+how do you know them,28,14.8,12.5,15.8,0.45,
+tell me about your kids,27,14.3,19.6,12.0,0.43,
+what were your symptoms,27,14.3,25.0,9.8,0.71,
+what do you think of today's kids,26,13.8,19.6,11.3,0.46,
+do you feel down,25,13.2,12.5,13.5,0.71,mood / feelings
+what are some ways that you're different as a parent than your parents,23,12.2,16.1,10.5,0.52,
+did you think you had a problem before you found out,22,11.6,25.0,6.0,0.65,
+how close are you to them,21,11.1,12.5,10.5,0.44,
+are you still doing that,19,10.1,8.9,10.5,0.19,
+how do you like your living situation,19,10.1,7.1,11.3,0.26,
+how has seeing a therapist affected you,16,8.5,14.3,6.0,0.81,diagnosis / therapy
+do you feel that way often,15,7.9,7.1,8.3,0.55,
+when'd you move to l_a,15,7.9,7.1,8.3,0.09,
+do you feel like therapy's useful,14,7.4,14.3,4.5,0.65,diagnosis / therapy
+tell me about that,13,6.9,8.9,6.0,0.59,
+is it uncomfortable for you to talk about this,13,6.9,8.9,6.0,0.56,
+is going to a therapist helping you,12,6.3,14.3,3.0,0.71,diagnosis / therapy
+do you have roommates,11,5.8,1.8,7.5,0.27,
+why don't we talk about that later,11,5.8,5.4,6.0,0.49,
+i'd love to hear all about it,10,5.3,7.1,4.5,0.9,
+do you have disturbing thoughts,10,5.3,8.9,3.8,0.67,
+could you say a little more about that,9,4.8,8.9,3.0,0.43,
+how often do you go back to your home town,9,4.8,3.6,5.3,0.12,
+what was it about,9,4.8,3.6,5.3,0.34,
+do you think that maybe you're being a little hard on yourself,8,4.2,8.9,2.3,0.66,
+how are you doing today,7,3.7,0.0,5.3,0.0,
+what's it like for you living with them,7,3.7,3.6,3.8,0.31,
+where do you live,7,3.7,5.4,3.0,0.06,
+how did serving in the military change you,7,3.7,3.6,3.8,0.59,
+what did you do after the military,7,3.7,3.6,3.8,0.62,
+how old were you when you joined the military,6,3.2,3.6,3.0,0.6,
+did you ever see combat,5,2.6,3.6,2.3,0.52,
+what do you do when you are annoyed,5,2.6,3.6,2.3,0.31,anger / control
+how easy was it for you to go back to civilian life,4,2.1,3.6,1.5,0.64,
+can you tell me more about that,4,2.1,1.8,2.3,0.93,
+why'd you decide to enlist in the military,3,1.6,0.0,2.3,0.66,
+how do you like l_a,2,1.1,0.0,1.5,0.16,
+how easy is it for you to get a good night sleep,1,0.5,0.0,0.8,0.68,sleep
+how would you best friend describe you,1,0.5,0.0,0.8,0.97,
+<laughter> do you travel a lot,1,0.5,0.0,0.8,0.6,
+what are some things you like to do for fun who's someone that's been a positive influence in your life,1,0.5,0.0,0.8,0.33,
+how often to you go back to your home town,1,0.5,0.0,0.8,0.15,
+how close are you to your family <asks do you travel a lot simultaneously>,1,0.5,0.0,0.8,0.17,
+what made you decide to go and see someone,1,0.5,0.0,0.8,0.57,
+what are you,1,0.5,1.8,0.0,0.98,
+how close are you to your family do you find it easy to be a parent,1,0.5,0.0,0.8,0.6,
+do you consider yourself and introvert,1,0.5,1.8,0.0,0.22,
