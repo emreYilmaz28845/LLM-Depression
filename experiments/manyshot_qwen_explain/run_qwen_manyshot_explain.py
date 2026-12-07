@@ -84,7 +84,11 @@ REFERENCE_MANIFEST_SHA256 = {
 }
 # Canonical LoRA fold membership (configs/README.md "Canonical fold sets").
 REFERENCE_FOLDS_SHA256 = "142dd24e1ac2b732939da79c96161555784f2b2f31e5b6f772d7b7b9cd150549"
-FOLD_DATASET_KEY = {"turkish": "turkish", "androids": "androids_interview", "cmdc": "cmdc", "d3tec": "d3tec"}
+# DAIC 5-fold CV over all 189 subjects (Cenk Hoca 2026-12-07: report official test 47 + 5-fold CV 189);
+# daic_cv5_seed100_folds.csv = experiments/papermaxxing/make_daic_cv5_folds.py (stratified by PHQ-8 binary, seed 100).
+DAIC_CV5_FOLDS_SHA256 = "d03818989e9b05a24527a7731a0f4d4b93834090275529736dc0725e6e4b8ea8"
+FOLD_DATASET_KEY = {"daic": "daic", "turkish": "turkish", "androids": "androids_interview", "cmdc": "cmdc",
+                    "d3tec": "d3tec"}
 HARMONIZED_NAME = {"androids": "androids_interview", "cmdc": "cmdc", "d3tec": "d3tec"}
 DATASETS = ("daic", "turkish", "androids", "cmdc", "d3tec")
 DAIC_SHOT_SPLITS = ("train", "val")
@@ -357,7 +361,9 @@ def plan(dataset: str, tasks: list[dict], renderer: Renderer, prompt: str = "v3_
                     raise AssertionError("Shared prefix does not tokenize as a prefix.")
         planned.append({**task, "system_sha256": key, "prefix_ids": prefix, "suffix_ids": suffix,
                         "prefix_sha256": sha256_ids(prefix)})
-    if (dataset == "daic" or prompt in RUBRIC_PROMPTS) and len({p["prefix_sha256"] for p in planned}) != 1:
+    folds = bool(planned) and "fold" in planned[0]  # CV: one prefix per fold (checked below)
+    one_prefix = len({p["prefix_sha256"] for p in planned}) == 1
+    if (dataset == "daic" or prompt in RUBRIC_PROMPTS) and not folds and not one_prefix:
         raise AssertionError("DAIC tasks must share one prefix.")
     if planned and "fold" in planned[0]:
         per_fold = defaultdict(set)
@@ -623,17 +629,21 @@ def main(argv=None, generator_factory=None) -> None:
     if args.prompt in MANYSHOT_VARIANT or args.prompt in ("rubric_v2_fourclass", "rubric_v2_exclude"):
         ozy183.attach_phq(subjects, args.phq_dir)
     if folds_protocol:
-        if args.dataset == "daic" or args.prompt != "v3_advisor" or args.targets != "test":
-            raise SystemExit("--protocol folds: turkish/androids/cmdc/d3tec with v3_advisor only.")
+        allowed = ("v3_advisor", "v3_fourclass") if args.dataset == "daic" else ("v3_advisor",)
+        if args.prompt not in allowed or args.targets != "test":
+            raise SystemExit("--protocol folds: v3_advisor (all datasets) or v3_fourclass (DAIC CV) only.")
         if not args.folds_csv:
             raise SystemExit("--protocol folds needs --folds-csv.")
         folds_sha = sha256_file(args.folds_csv)
-        if folds_sha != REFERENCE_FOLDS_SHA256 and not args.allow_other_manifest:
-            raise SystemExit(f"Fold file sha256 {folds_sha[:12]} is not the reference ({REFERENCE_FOLDS_SHA256[:12]}).")
+        ref_folds = DAIC_CV5_FOLDS_SHA256 if args.dataset == "daic" else REFERENCE_FOLDS_SHA256
+        if folds_sha != ref_folds and not args.allow_other_manifest:
+            raise SystemExit(f"Fold file sha256 {folds_sha[:12]} is not the reference ({ref_folds[:12]}).")
         tasks = build_fold_tasks(subjects, load_folds(args.folds_csv, args.dataset, subjects), args.shot_seed,
                                  args.n_shots)
     else:
         tasks = build_tasks(args.dataset, subjects, args.shot_seed, args.prompt, args.targets, args.n_shots)
+    fold_name = ("DAIC 5-fold CV over all 189 (daic_cv5_seed100_folds.csv)" if args.dataset == "daic"
+                 else "LoRA outer folds (fold_assignments.csv)")
     zs_phq8 = args.prompt == "zeroshot_phq8"
     zs_v3 = args.n_shots == 0
     rubric = args.prompt in RUBRIC_PROMPTS
@@ -677,8 +687,8 @@ def main(argv=None, generator_factory=None) -> None:
                          if rubric else
                          ("official train+dev shots (fixed order), official test targets" if args.n_shots is None
                           else f"first {args.n_shots} official train+dev shots (fixed order), official test targets")
-                         if args.dataset == "daic"
-                         else (f"LoRA outer folds (fold_assignments.csv): target in fold k after "
+                         if args.dataset == "daic" and not folds_protocol
+                         else (f"{fold_name}: target in fold k after "
                                f"{'all' if args.n_shots is None else f'the first {args.n_shots} of the'} fold-k train "
                                "subjects (fixed global order)") if folds_protocol
                          else ("LOPO: each participant classified after the other 119" if args.n_shots is None
@@ -713,8 +723,8 @@ def main(argv=None, generator_factory=None) -> None:
         if args.prompt in MANYSHOT_VARIANT or args.prompt in ("rubric_v2_fourclass", "rubric_v2_exclude"):
             info["ozy183"] = {"band_not_confident": list(ozy183.BAND), "phq_dir": str(args.phq_dir),
                               "example_class_counts": ozy183.shot_counts(planned[0]["shots"])
-                              if planned[0]["shots"] else None}
-        if args.dataset == "daic" and not zs_phq8 and not rubric:
+                              if planned[0]["shots"] and not folds_protocol else None}
+        if args.dataset == "daic" and not zs_phq8 and not rubric and not folds_protocol:  # CV: per record
             info["example_subjects"] = [s["subject_id"] for s in planned[0]["shots"]]
         print("PLAN", json.dumps({k: v for k, v in info.items() if k not in ("system_prompt", "example_subjects")}),
               flush=True)
@@ -808,7 +818,7 @@ def main(argv=None, generator_factory=None) -> None:
                 rec["confidence"] = parse_confidence(answer)
             if "phq8" in p["target"]:
                 rec["phq8"] = p["target"]["phq8"]
-            if args.dataset != "daic":
+            if args.dataset != "daic" or "fold" in p:
                 rec["example_subjects"] = shot_ids
             if "fold" in p:
                 rec["fold"] = p["fold"]
@@ -827,7 +837,8 @@ def main(argv=None, generator_factory=None) -> None:
     records = [done[s] for s in targets if s in done]
     if records and not (shard and len(records) < len(targets)):
         m = {"dataset": args.dataset,
-             "split": (f"official_{args.targets}" if args.dataset == "daic" else
+             "split": (fold_name if args.dataset == "daic" and folds_protocol
+                       else f"official_{args.targets}" if args.dataset == "daic" else
                        "LoRA outer folds (fold_assignments.csv)" if folds_protocol else "LOPO, all participants"),
              "aggregation": ("headline = fold mean of per-fold strict metrics; top-level = pooled (secondary)"
                              if folds_protocol else

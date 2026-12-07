@@ -674,3 +674,28 @@ def test_main_folds_end_to_end_fold_mean_metrics(tmp_path, monkeypatch):
     per = [m["per_fold"][k]["macro_f1"] for k in ("0", "1", "2")]
     assert per[1] == per[2] == 1.0 and per[0] < 1.0
     assert m["fold_mean_macro_f1"] == pytest.approx(sum(per) / 3, abs=1e-4)
+
+
+def test_main_daic_cv_folds_manyshot_fourclass_and_zero_shot(tmp_path, monkeypatch):
+    """DAIC 5-fold CV over all subjects (2026-12-07): one prefix per fold, 4-class prompt allowed, 0 shots allowed."""
+    import transformers
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest, phq, folds = tmp_path / "m.jsonl", tmp_path / "phq", tmp_path / "folds.csv"
+    _write_daic_manifest(manifest)
+    _write_phq_dir(phq, PHQ)
+    ids = [str(300 + i) for i in range(12)]
+    _write_folds(folds, "daic", ids, {s: int((int(s) - 300) % 2 == 0) for s in ids})
+    FakeGenerator.answers = {s: '{"explanation": "e", "confidence": "confident", "label": "Depressed"}' for s in ids}
+    base = ["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--allow-other-manifest",
+            "--protocol", "folds", "--folds-csv", str(folds), "--phq-dir", str(phq)]
+    for name, extra in (("ms", []), ("four", ["--prompt", "v3_fourclass"]), ("zero", ["--n-shots", "0"])):
+        out = tmp_path / name
+        mod.main(base + ["--out-dir", str(out)] + extra, generator_factory=FakeGenerator)
+        recs = [json.loads(line) for line in (out / "responses.jsonl").read_text().splitlines()]
+        assert sorted(r["subject_id"] for r in recs) == ids  # every subject is a target once (CV over all)
+        assert all(r["subject_id"] not in r["example_subjects"] for r in recs)
+        assert all(len(r["example_subjects"]) == (0 if name == "zero" else 8) for r in recs)
+        assert json.loads((out / "metrics.json").read_text())["n_folds"] == 3
+    with pytest.raises(SystemExit, match="v3_fourclass \\(DAIC CV\\)"):
+        mod.main(base + ["--out-dir", str(tmp_path / "bad"), "--prompt", "v3_exclude"], generator_factory=FakeGenerator)
