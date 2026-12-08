@@ -224,13 +224,17 @@ def main(argv=None, generator_factory=None, tokenizer=None) -> None:
         if prefix_cache is None or prefix_key != p["prefix_sha256"]:  # folds: a new prefix per fold
             prefix_cache = None
             prefix_cache, prefix_key = gen.prefill(p["prefix_ids"]), p["prefix_sha256"]
-        suf_cache, suf_last = feed(gen, gen.copy(prefix_cache), p["suffix_ids"])
+        # Memory: hold the prefix cache and at most one working copy (a 135-shot DAIC prefix is ~250k tokens;
+        # a kept suffix cache plus copies ran out of GPU memory). Each step re-feeds the short suffix.
+        def at(extra=()):
+            return feed(gen, gen.copy(prefix_cache), list(p["suffix_ids"]) + list(extra))
+
         rec = {"subject_id": sid, "label": p["target"]["label"], "n_shots": len(p["shots"])}
         if "fold" in p:
             rec["fold"] = p["fold"]
 
         # greedy answer (= the reported run) and its label-slot confidence (OZY-181)
-        ids, finished = decode(gen, gen.copy(suf_cache), suf_last, args.max_new_tokens, eos, greedy_pick)
+        ids, finished = decode(gen, *at(), args.max_new_tokens, eos, greedy_pick)
         answer = text_of(ids)
         pred, expl = parse_answer(answer)
         rec["greedy"] = {"answer": answer, "pred": pred, "finished": finished}
@@ -241,7 +245,8 @@ def main(argv=None, generator_factory=None, tokenizer=None) -> None:
         if cuts:
             first = first_label_tokens(tok, cuts[-1]["text"])
             for c in cuts:  # OZY-179a; fraction 1.0 = the greedy answer's own slot (OZY-181)
-                _, last = feed(gen, gen.copy(suf_cache), enc(c["text"]))
+                _, last = at(enc(c["text"]))
+                del _
                 rec["truncation"].append({k2: c[k2] for k2 in ("fraction", "n_words", "n_words_total")}
                                          | slot_probs(gen, last, first))
             rec["greedy"]["slot"] = rec["truncation"][-1]
@@ -249,9 +254,10 @@ def main(argv=None, generator_factory=None, tokenizer=None) -> None:
         # decision first (OZY-179b)
         df_ids = enc(DECISION_FIRST_OPEN)
         first_df = first_label_tokens(tok, DECISION_FIRST_OPEN)
-        c, last = feed(gen, gen.copy(suf_cache), df_ids)
+        c, last = at(df_ids)
         slot = slot_probs(gen, last, first_df)
         rest, fin = decode(gen, c, last, args.max_new_tokens, eos, greedy_pick)
+        del c
         df_answer = DECISION_FIRST_OPEN + text_of(rest)
         df_pred, df_expl = parse_answer(df_answer)
         rec["decision_first"] = {**slot, "answer": df_answer, "pred": df_pred, "finished": fin}
@@ -261,10 +267,9 @@ def main(argv=None, generator_factory=None, tokenizer=None) -> None:
         for j in range(args.samples):
             sid_num = int(sid) if sid.isdigit() else zlib.crc32(sid.encode())
             pick = make_sampler(torch, args.seed * 1_000_003 + sid_num * 101 + j, **SAMPLING)
-            s_ids, s_fin = decode(gen, gen.copy(suf_cache), suf_last, args.max_new_tokens, eos, pick)
+            s_ids, s_fin = decode(gen, *at(), args.max_new_tokens, eos, pick)
             s_answer = text_of(s_ids)
             rec["samples"].append({"pred": parse_answer(s_answer)[0], "answer": s_answer, "finished": s_fin})
-        del suf_cache
         rec["seconds"] = round(ms._clock() - t0, 1)
         with resp_path.open("a") as f:
             f.write(json.dumps(rec) + "\n")
