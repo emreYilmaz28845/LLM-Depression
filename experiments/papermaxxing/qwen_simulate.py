@@ -102,7 +102,8 @@ def run(inputs: Path, model_dir: Path, out_dir: Path, chunk: int) -> None:
         ids = tok(before, add_special_tokens=True)["input_ids"]
         _, last = fp.feed(gen, None, ids)
         s = fp.slot_probs(gen, last, first)
-        o = {k2: r[k2] for k2 in ("key", "run", "subject", "variant", "pred", "label")} | s | {"prompt_tokens": len(ids)}
+        o = ({k2: r[k2] for k2 in ("key", "run", "subject", "variant", "pred", "label")} | s
+             | {"prompt_tokens": len(ids), "subject_id": r["subject"]})  # subject_id: mn5_debug_chain counts it
         with res.open("a") as f:
             f.write(json.dumps(o) + "\n")
         print(f"[{k + 1}/{len(rows)}] {r['key']} pred={r['pred']} qwen={s['slot_pred']} conf={s['conf_depressed']:.4f}",
