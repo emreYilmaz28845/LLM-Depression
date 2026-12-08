@@ -16,6 +16,10 @@ Output: OUT/responses.jsonl, one record per target (resumable; mn5_debug_chain.s
 
 Usage (MN5):  python experiments/papermaxxing/faithfulness_probe.py --manifest M --model-dir D --out-dir OUT \
                   --n-shots 0|142 [--reference-dir GREEDY_RUN] [--samples 10] [--time-budget-min 100]
+
+2026-12-08: also cross-validation folds (--protocol folds --folds-csv F): DAIC 5-fold CV over 189 and Turkish
+LoRA outer folds, one prefix per fold, same tasks as run_qwen_manyshot_explain.py --protocol folds. --n-shots is
+then optional (default all fold-train shots; 0 = zero-shot twin). --samples 0 skips OZY-178 sampling.
 """
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ import json
 import re
 import sys
 import time
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -134,7 +139,12 @@ def parse_args(argv=None):
     p.add_argument("--manifest", required=True, type=Path)
     p.add_argument("--model-dir", required=True, type=Path)
     p.add_argument("--out-dir", required=True, type=Path)
-    p.add_argument("--n-shots", required=True, type=int, help="0 = zero-shot twin prompt, 142 = all train+dev.")
+    p.add_argument("--dataset", choices=("daic", "turkish"), default="daic")
+    p.add_argument("--protocol", choices=("official", "folds"), default="official",
+                   help="official: DAIC test 47. folds: --folds-csv (DAIC CV 189 / Turkish LoRA outer folds).")
+    p.add_argument("--folds-csv", type=Path)
+    p.add_argument("--n-shots", type=int, help="0 = zero-shot twin prompt, 142 = all train+dev (official, required). "
+                                               "folds: default all fold-train shots.")
     p.add_argument("--reference-dir", type=Path, help="Greedy run of the same prompt: answers are compared.")
     p.add_argument("--samples", type=int, default=10)
     p.add_argument("--seed", type=int, default=0)
@@ -153,10 +163,22 @@ def main(argv=None, generator_factory=None, tokenizer=None) -> None:
     out.mkdir(parents=True, exist_ok=True)
     resp_path = out / "responses.jsonl"
     manifest_sha = ms.sha256_file(args.manifest)
-    if manifest_sha != ms.REFERENCE_MANIFEST_SHA256["daic"] and not args.allow_other_manifest:
-        raise SystemExit("Manifest is not the DAIC reference.")
-    subjects = ms.load_subjects("daic", args.manifest)
-    tasks = ms.build_tasks("daic", subjects, 0, "v3_advisor", "test", args.n_shots)
+    if manifest_sha != ms.REFERENCE_MANIFEST_SHA256[args.dataset] and not args.allow_other_manifest:
+        raise SystemExit(f"Manifest is not the {args.dataset} reference.")
+    subjects = ms.load_subjects(args.dataset, args.manifest)
+    folds_sha = None
+    if args.protocol == "folds":
+        if not args.folds_csv:
+            raise SystemExit("--protocol folds needs --folds-csv.")
+        folds_sha = ms.sha256_file(args.folds_csv)
+        ref = ms.DAIC_CV5_FOLDS_SHA256 if args.dataset == "daic" else ms.REFERENCE_FOLDS_SHA256
+        if folds_sha != ref and not args.allow_other_manifest:
+            raise SystemExit(f"Fold file sha256 {folds_sha[:12]} is not the reference ({ref[:12]}).")
+        tasks = ms.build_fold_tasks(subjects, ms.load_folds(args.folds_csv, args.dataset, subjects), 0, args.n_shots)
+    else:
+        if args.dataset != "daic" or args.n_shots is None:
+            raise SystemExit("--protocol official: DAIC only, --n-shots required.")
+        tasks = ms.build_tasks("daic", subjects, 0, "v3_advisor", "test", args.n_shots)
     if args.limit:
         tasks = tasks[:args.limit]
     done = {json.loads(line)["subject_id"] for line in resp_path.read_text().splitlines()} if resp_path.exists() else set()
@@ -171,9 +193,13 @@ def main(argv=None, generator_factory=None, tokenizer=None) -> None:
         from transformers import AutoTokenizer  # noqa: PLC0415
         tokenizer = AutoTokenizer.from_pretrained(str(args.model_dir), local_files_only=True)
     tok = tokenizer
-    planned = ms.plan("daic", tasks, ms.Renderer(tok), "v3_advisor")
+    planned = ms.plan(args.dataset, tasks, ms.Renderer(tok), "v3_advisor")
     info = {"experiment": "faithfulness/confidence/sampling probe (OZY-178/179/181)", "n_shots": args.n_shots,
-            "prefix_sha256": planned[0]["prefix_sha256"], "manifest_sha256": manifest_sha,
+            "dataset": args.dataset, "protocol": args.protocol,
+            "folds_csv": str(args.folds_csv) if args.folds_csv else None, "folds_sha256": folds_sha,
+            "n_shots_per_target": {"min": min(len(p["shots"]) for p in planned),
+                                   "max": max(len(p["shots"]) for p in planned)},
+            "prefix_sha256": sorted({p["prefix_sha256"] for p in planned}), "manifest_sha256": manifest_sha,
             "reference_dir": str(args.reference_dir) if args.reference_dir else None,
             "fractions": FRACTIONS, "samples": args.samples, "sampling": SAMPLING, "seed": args.seed,
             "max_new_tokens": args.max_new_tokens, "git_commit": ms.git_commit(),
@@ -185,7 +211,7 @@ def main(argv=None, generator_factory=None, tokenizer=None) -> None:
     eos = {i for i in (tok.convert_tokens_to_ids("<|im_end|>"), tok.eos_token_id) if isinstance(i, int)}
     text_of = lambda ids: tok.decode([i for i in ids if i not in eos], skip_special_tokens=False)  # noqa: E731
     enc = lambda s: tok(s, add_special_tokens=False)["input_ids"]  # noqa: E731
-    prefix_cache, slowest = None, None
+    prefix_cache, prefix_key, slowest = None, None, None
     for k, p in enumerate(planned):
         sid = p["target"]["subject_id"]
         if sid in done:
@@ -195,10 +221,13 @@ def main(argv=None, generator_factory=None, tokenizer=None) -> None:
             print(f"TIME BUDGET: stopping before {sid}; rerun with the same --out-dir to resume.", flush=True)
             break
         t0 = ms._clock()
-        if prefix_cache is None:
-            prefix_cache = gen.prefill(p["prefix_ids"])
+        if prefix_cache is None or prefix_key != p["prefix_sha256"]:  # folds: a new prefix per fold
+            prefix_cache = None
+            prefix_cache, prefix_key = gen.prefill(p["prefix_ids"]), p["prefix_sha256"]
         suf_cache, suf_last = feed(gen, gen.copy(prefix_cache), p["suffix_ids"])
-        rec = {"subject_id": sid, "label": p["target"]["label"], "n_shots": args.n_shots}
+        rec = {"subject_id": sid, "label": p["target"]["label"], "n_shots": len(p["shots"])}
+        if "fold" in p:
+            rec["fold"] = p["fold"]
 
         # greedy answer (= the reported run) and its label-slot confidence (OZY-181)
         ids, finished = decode(gen, gen.copy(suf_cache), suf_last, args.max_new_tokens, eos, greedy_pick)
@@ -230,7 +259,8 @@ def main(argv=None, generator_factory=None, tokenizer=None) -> None:
         # sampling (OZY-178)
         rec["samples"] = []
         for j in range(args.samples):
-            pick = make_sampler(torch, args.seed * 1_000_003 + int(sid) * 101 + j, **SAMPLING)
+            sid_num = int(sid) if sid.isdigit() else zlib.crc32(sid.encode())
+            pick = make_sampler(torch, args.seed * 1_000_003 + sid_num * 101 + j, **SAMPLING)
             s_ids, s_fin = decode(gen, gen.copy(suf_cache), suf_last, args.max_new_tokens, eos, pick)
             s_answer = text_of(s_ids)
             rec["samples"].append({"pred": parse_answer(s_answer)[0], "answer": s_answer, "finished": s_fin})
