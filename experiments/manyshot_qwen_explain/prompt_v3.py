@@ -70,8 +70,8 @@ FOURCLASS_FORMAT = (
 
 def system_prompt(dataset: str, variant: str | None = None) -> str:
     """Instructions only (the shot block is appended after them). ``variant``: OZY-183 (DAIC only)."""
-    if variant is not None and dataset != "daic":
-        raise ValueError("OZY-183 variants are DAIC only (PHQ-8 band).")
+    if variant is not None and dataset != "daic" and not (dataset == "turkish" and variant == "fourclass"):
+        raise ValueError("OZY-183 variants are DAIC only, except fourclass for Turkish (BDI-II band).")
     answer_format = (
         "Answer with exactly one JSON object and nothing else, with the explanation first:\n"
         '{"explanation": "<3-6 sentences>", "label": "Depressed" or "Non-depressed"}\n'
@@ -82,7 +82,7 @@ def system_prompt(dataset: str, variant: str | None = None) -> str:
         + DATASET_CONTEXT[dataset] + "\n\n"
         "You will first see numbered labelled examples: transcripts of other participants of this "
         "study, each followed by that participant's true label. "
-        + (ozy183.note(variant) + " " if variant else "")
+        + (ozy183.note(variant, dataset) + " " if variant else "")
         + "Then classify the final participant.\n\n"
         + ADVISOR_SENTENCE + "\n\n"
         + answer_format

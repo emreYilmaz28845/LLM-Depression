@@ -539,8 +539,8 @@ def confidence_metrics(records: list[dict]) -> dict:
     for c in ("confident", "not confident"):
         rs = [r for r in records if r.get("confidence") == c]
         out[c] = {"n": len(rs), "correct": sum(r["pred"] == r["label"] for r in rs)}
-        if rs and all("phq8" in r for r in rs):
-            out[c]["in_band"] = sum(not ozy183.confident(r["phq8"]) for r in rs)
+        if rs and all("phq8" in r or "bdi" in r for r in rs):
+            out[c]["in_band"] = sum(not ozy183.subject_confident(r) for r in rs)
     return out
 
 
@@ -629,11 +629,16 @@ def main(argv=None, generator_factory=None) -> None:
     if args.dataset in HARMONIZED_NAME and not folds_protocol:
         raise SystemExit(f"--dataset {args.dataset} needs --protocol folds.")
     if args.prompt in MANYSHOT_VARIANT or args.prompt in ("rubric_v2_fourclass", "rubric_v2_exclude"):
-        ozy183.attach_phq(subjects, args.phq_dir)
+        if args.dataset == "turkish":
+            if args.prompt != "v3_fourclass":
+                raise SystemExit("Turkish: only v3_fourclass of the OZY-183 prompts.")
+            ozy183.attach_bdi(subjects)
+        else:
+            ozy183.attach_phq(subjects, args.phq_dir)
     if folds_protocol:
-        allowed = ("v3_advisor", "v3_fourclass") if args.dataset == "daic" else ("v3_advisor",)
+        allowed = ("v3_advisor", "v3_fourclass") if args.dataset in ("daic", "turkish") else ("v3_advisor",)
         if args.prompt not in allowed or args.targets != "test":
-            raise SystemExit("--protocol folds: v3_advisor (all datasets) or v3_fourclass (DAIC CV) only.")
+            raise SystemExit("--protocol folds: v3_advisor (all datasets) or v3_fourclass (DAIC CV, Turkish) only.")
         if not args.folds_csv:
             raise SystemExit("--protocol folds needs --folds-csv.")
         folds_sha = sha256_file(args.folds_csv)
@@ -723,7 +728,9 @@ def main(argv=None, generator_factory=None) -> None:
         if rubric:
             info["rubric_sha256"] = prompt_rubric.RUBRICS[args.prompt][1]
         if args.prompt in MANYSHOT_VARIANT or args.prompt in ("rubric_v2_fourclass", "rubric_v2_exclude"):
-            info["ozy183"] = {"band_not_confident": list(ozy183.BAND), "phq_dir": str(args.phq_dir),
+            info["ozy183"] = {"band_not_confident": list(ozy183.BANDS.get(args.dataset, ozy183.BAND)),
+                              "band_scale": "BDI-II" if args.dataset == "turkish" else "PHQ-8",
+                              "phq_dir": None if args.dataset == "turkish" else str(args.phq_dir),
                               "example_class_counts": ozy183.shot_counts(planned[0]["shots"])
                               if planned[0]["shots"] and not folds_protocol else None}
         if args.dataset == "daic" and not zs_phq8 and not rubric and not folds_protocol:  # CV: per record
@@ -820,6 +827,8 @@ def main(argv=None, generator_factory=None) -> None:
                 rec["confidence"] = parse_confidence(answer)
             if "phq8" in p["target"]:
                 rec["phq8"] = p["target"]["phq8"]
+            if "bdi" in p["target"]:
+                rec["bdi"] = p["target"]["bdi"]
             if args.dataset != "daic" or "fold" in p:
                 rec["example_subjects"] = shot_ids
             if "fold" in p:

@@ -700,8 +700,57 @@ def test_main_daic_cv_folds_manyshot_fourclass_and_zero_shot(tmp_path, monkeypat
         assert all(r["subject_id"] not in r["example_subjects"] for r in recs)
         assert all(len(r["example_subjects"]) == n_ex.get(name, 8) for r in recs)
         assert json.loads((out / "metrics.json").read_text())["n_folds"] == 3
-    with pytest.raises(SystemExit, match="v3_fourclass \\(DAIC CV\\)"):
+    with pytest.raises(SystemExit, match="v3_fourclass \\(DAIC CV"):
         mod.main(base + ["--out-dir", str(tmp_path / "bad"), "--prompt", "v3_exclude"], generator_factory=FakeGenerator)
     with pytest.raises(SystemExit, match="--n-shots needs"):
         mod.main(base + ["--out-dir", str(tmp_path / "bad0"), "--prompt", "v3_fourclass", "--n-shots", "0"],
                  generator_factory=FakeGenerator)
+
+
+def test_main_turkish_folds_fourclass_uses_bdi_band(tmp_path, monkeypatch):
+    """Turkish 4-class (2026-12-08): BDI-II 15-19 = not confident, same +-2 points around the cut-off as DAIC."""
+    import transformers
+
+    from experiments.manyshot_qwen_explain import ozy183
+
+    assert [ozy183.confident(b, "turkish") for b in (14, 15, 17, 19, 20)] == [True, False, False, False, True]
+    assert [ozy183.confident(p) for p in (7, 8, 12, 13)] == [True, False, False, True]  # DAIC unchanged
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    scores = {"t0": 5.0, "t1": 15.0, "t2": 17.0, "t3": 19.0, "t4": 25.0, "t5": 30.0}
+    manifest = tmp_path / "m.jsonl"
+    with manifest.open("w") as f:
+        for sid, score in scores.items():
+            for cond in ("pos_only_t17", "negative_only_t17"):
+                f.write(json.dumps({"dataset": "turkish", "subject_id": sid, "dataset_variant": cond,
+                                    "sample_id": f"{sid}_{cond}_1", "chunk_id": "1", "question_id": "",
+                                    "audio_path": f"/a/{sid}/{cond}/1.wav", "transcript": f"words of {sid}",
+                                    "label": int(score >= 17), "score": score}) + "\n")
+    folds = tmp_path / "folds.csv"
+    ids = sorted(scores)
+    _write_folds(folds, "turkish", ids, {s: int(scores[s] >= 17) for s in ids})
+    FakeGenerator.answers = {s: '{"explanation": "e", "confidence": "not confident", "label": "Depressed"}'
+                             for s in ids}
+    out = tmp_path / "four"
+    mod.main(["--dataset", "turkish", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--protocol", "folds", "--folds-csv", str(folds), "--out-dir", str(out),
+              "--prompt", "v3_fourclass"], generator_factory=FakeGenerator)
+    recs = [json.loads(line) for line in (out / "responses.jsonl").read_text().splitlines()]
+    assert sorted(r["subject_id"] for r in recs) == ids
+    assert all(r["confidence"] == "not confident" and r["bdi"] == scores[r["subject_id"]] for r in recs)
+    assert all("phq8" not in r and r["subject_id"] not in r["example_subjects"] for r in recs)
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["ozy183"]["band_not_confident"] == [15, 19] and info["ozy183"]["band_scale"] == "BDI-II"
+    assert "BDI-II total is close to the cut-off (15 to 19)" in info["system_prompt"]
+    assert "PHQ-8" not in info["system_prompt"]
+    metrics = json.loads((out / "metrics.json").read_text())
+    assert "in_band" in json.dumps(metrics)
+    subs = {s: {"subject_id": s, "label": int(v >= 17), "text": "x", "score": v, "bdi": v} for s, v in scores.items()}
+    tasks = mod.build_fold_tasks(subs, mod.load_folds(folds, "turkish", subs), 0)
+    sys_text = mod.prompt_texts("turkish", tasks[0], "v3_fourclass")[0]
+    for s in tasks[0]["shots"]:
+        want = "not confident" if 15 <= s["bdi"] <= 19 else "confident"
+        assert f"Label: {'Depressed' if s['bdi'] >= 17 else 'Non-depressed'} ({want})" in sys_text
+    with pytest.raises(SystemExit, match="only v3_fourclass"):
+        mod.main(["--dataset", "turkish", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+                  "--allow-other-manifest", "--protocol", "folds", "--folds-csv", str(folds),
+                  "--out-dir", str(tmp_path / "bad"), "--prompt", "v3_exclude"], generator_factory=FakeGenerator)
