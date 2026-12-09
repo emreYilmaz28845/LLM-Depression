@@ -19,7 +19,12 @@ treatment: >-
   phq8_items (prompt_phq8_items.py, version phq8_items_v1). Same head and item
   wording as v4; answer = 8 x {score, evidence quote, reason} + overall
   explanation. Label by code: sum >= 10. Greedy, thinking off, max 1536 new
-  tokens; INVALID = wrong.
+  tokens; INVALID = wrong. Many-shot arm (user, 2026-12-09): --prompt
+  phq8_items_ms --n-shots 136 = the first 136 v3_advisor fixed-order train+dev
+  examples, each with its real PHQ-8 item scores (one blank item cell filled
+  from the total, user decision); 142 shots exceed the 262k context (max prompt
+  264k), 136 gives max 258.7k + 1536 output. Zero-shot phq8_items also on the
+  142 train+dev subjects (only they have real item scores) for the item check.
 expected_seeds:
   - 0
 expected_folds:

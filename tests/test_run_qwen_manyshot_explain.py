@@ -718,8 +718,10 @@ def test_phq8_items_run_records_item_details(tmp_path, monkeypatch):
     system, user = mod.prompt_texts("daic", task, "phq8_items")
     assert system == pi.SYSTEM_PROMPT and user.startswith("### Participant (classify this one)")
     out = tmp_path / "out"
+    phq = _write_phq_items(tmp_path)
     mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--out-dir", str(out),
-              "--allow-other-manifest", "--prompt", "phq8_items"], generator_factory=FakeGenerator)
+              "--allow-other-manifest", "--prompt", "phq8_items", "--phq-dir", str(phq)],
+             generator_factory=FakeGenerator)
     by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
     assert by["302"]["pred"] == 1 and by["302"]["phq8_total"] == 10
     assert by["302"]["phq8_item_details"][1]["evidence"] == "quote 2"
@@ -728,3 +730,66 @@ def test_phq8_items_run_records_item_details(tmp_path, monkeypatch):
     assert info["prompt_version"] == "phq8_items_v1" and info["system_prompt"] == pi.SYSTEM_PROMPT
     with pytest.raises(ValueError, match="DAIC only"):
         mod.build_tasks("turkish", {}, 0, "phq8_items")
+
+
+def _write_phq_items(tmp_path, blank_subject="300"):
+    """AVEC-style train/dev csv for the train+val subjects of _write_daic_manifest (one blank item cell)."""
+    from experiments.manyshot_qwen_explain import prompt_phq8_items as pi
+
+    d = tmp_path / "phq"
+    d.mkdir(exist_ok=True)
+    head = "Participant_ID,PHQ8_Binary,PHQ8_Score,Gender," + ",".join(pi.ITEM_COLUMNS) + "\n"
+    rows = {name: head for name in pi.ITEM_SPLIT_FILES}
+    for i in range(12):
+        if i % 3 == 2:
+            continue
+        sid = str(300 + i)
+        items = [2, 2, 1, 2, 1, 1, 1, 0] if i % 2 == 0 else [1, 0, 1, 0, 1, 0, 1, 0]
+        cells = [str(x) for x in items]
+        if sid == blank_subject:
+            cells[1] = ""
+        name = pi.ITEM_SPLIT_FILES[i % 3]
+        rows[name] += f"{sid},{int(sum(items) >= 10)},{sum(items)},1," + ",".join(cells) + "\n"
+    for name, text in rows.items():
+        (d / name).write_text(text)
+    return d
+
+
+def test_load_phq8_items_fills_one_blank_from_total(tmp_path):
+    from experiments.manyshot_qwen_explain import prompt_phq8_items as pi
+
+    items, filled = pi.load_phq8_items(_write_phq_items(tmp_path))
+    assert items["300"] == [2, 2, 1, 2, 1, 1, 1, 0] and len(items) == 8
+    assert filled == [{"subject_id": "300", "item": 2, "value": 2}]
+
+
+def test_phq8_items_ms_prompt_shots_and_citations(tmp_path, monkeypatch):
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_phq8_items as pi
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest = tmp_path / "m.jsonl"
+    _write_daic_manifest(manifest)
+    phq = _write_phq_items(tmp_path)
+    ans = json.loads(_items_json([2, 2, 1, 2, 1, 1, 1, 0], "Close to Example 3."))
+    ans["items"][2]["reason"] = "As in Example 5."
+    FakeGenerator.answers = {"302": json.dumps(ans), "305": _items_json([0] * 8), "308": _items_json([0] * 8),
+                             "311": _items_json([0] * 8)}
+    out = tmp_path / "out"
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--out-dir", str(out),
+              "--allow-other-manifest", "--prompt", "phq8_items_ms", "--phq-dir", str(phq)],
+             generator_factory=FakeGenerator)
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "phq8_items_ms_v1" and info["phq8_item_cells_filled_from_total"] == 1
+    v3 = json.loads(json.dumps(mod.build_tasks("daic", mod.load_subjects("daic", manifest), 0, "v3_advisor")[0]))
+    assert info["example_subjects"] == [s["subject_id"] for s in v3["shots"]]  # same fixed order as v3_advisor
+    sysp = info["system_prompt"]
+    assert "PHQ-8 item scores: 1: 2, 2: 2, 3: 1" in sysp and "### Final participant" not in sysp
+    assert sysp.count("### Example ") == 8 and "Base your answer on the examples" in sysp
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert [c["number"] for c in by["302"]["cited_examples"]] == [3, 5]
+    assert by["302"]["pred"] == 1 and by["302"]["phq8_items_true"] is None  # test subjects: no item truth
+    assert by["302"]["label_margin"] is None
+    with pytest.raises(ValueError, match="needs examples"):
+        pi.ms_system("ctx", "adv", [])
