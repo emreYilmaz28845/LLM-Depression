@@ -58,7 +58,7 @@ from experiments.manyshot_qwen_explain.prompt_v3 import (  # noqa: E402
     LABEL_TEXT, LABEL_VALUE_START, PROMPT_VERSION, cited_examples, parse_answer, parse_confidence, system_prompt,
     system_prompt_zeroshot, system_with_shots, target_block,
 )
-from experiments.manyshot_qwen_explain import ozy183, prompt_rubric  # noqa: E402
+from experiments.manyshot_qwen_explain import ozy183, prompt_phq8_items, prompt_rubric  # noqa: E402
 
 # Prompts: v3_advisor = many-shot with explanation (this module's main protocol). zeroshot_phq8 = the
 # Claude zero-shot v4 prompt imported unchanged (eight PHQ-8 item scores 0-3, label = sum >= 10), DAIC only,
@@ -67,7 +67,8 @@ from experiments.manyshot_qwen_explain import ozy183, prompt_rubric  # noqa: E40
 # OZY-183 (DAIC only, PHQ-8 8-12 = not confident): v3_fourclass / v3_exclude = v3_advisor with four-class example
 # labels (answer adds "confidence") or with the not-confident examples removed; rubric_v2_fourclass / rubric_v2_exclude
 # = rubrics Opus wrote from the same two example variants.
-PROMPTS = ("v3_advisor", "zeroshot_phq8", "rubric_v1", "v3_fourclass", "v3_exclude", "rubric_v2_fourclass",
+# phq8_items = zeroshot_phq8 with a score + evidence quote + reason per item (prompt_phq8_items.py), DAIC only.
+PROMPTS = ("v3_advisor", "zeroshot_phq8", "phq8_items", "rubric_v1", "v3_fourclass", "v3_exclude", "rubric_v2_fourclass",
            "rubric_v2_exclude")
 RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude")
 MANYSHOT_VARIANT = {"v3_fourclass": "fourclass", "v3_exclude": "exclude"}
@@ -245,9 +246,9 @@ def build_fold_tasks(subjects: dict[str, dict], folds: dict[str, dict], shot_see
 def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt: str = "v3_advisor",
                 targets_split: str = "test", n_shots: int | None = None) -> list[dict]:
     """One task per target: its shots (fixed global order) and nothing of the target among them."""
-    if prompt == "zeroshot_phq8":
+    if prompt in ("zeroshot_phq8", "phq8_items"):
         if dataset != "daic":
-            raise ValueError("zeroshot_phq8 is DAIC only (PHQ-8).")
+            raise ValueError(f"{prompt} is DAIC only (PHQ-8).")
         splits = (DAIC_EVAL_SPLIT,) if targets_split == "test" else DAIC_SHOT_SPLITS
         targets = sorted((s for s in subjects.values() if s["split"] in splits), key=lambda s: int(s["subject_id"]))
         return [{"target": t, "shots": []} for t in targets]
@@ -330,6 +331,8 @@ def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[
     if prompt == "zeroshot_phq8":
         return (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4,
                 claude_prompts.target_block(task["target"], zero_shot=True))
+    if prompt == "phq8_items":
+        return prompt_phq8_items.SYSTEM_PROMPT, claude_prompts.target_block(task["target"], zero_shot=True)
     if prompt in RUBRIC_PROMPTS:
         return prompt_rubric.system_prompt(dataset, prompt), prompt_rubric.target_block(task["target"])
     return (system_with_shots(dataset, task["shots"], MANYSHOT_VARIANT.get(prompt)),
@@ -634,11 +637,13 @@ def main(argv=None, generator_factory=None) -> None:
                                  args.n_shots)
     else:
         tasks = build_tasks(args.dataset, subjects, args.shot_seed, args.prompt, args.targets, args.n_shots)
-    zs_phq8 = args.prompt == "zeroshot_phq8"
+    items_mode = args.prompt == "phq8_items"
+    zs_phq8 = args.prompt == "zeroshot_phq8" or items_mode
     zs_v3 = args.n_shots == 0
     rubric = args.prompt in RUBRIC_PROMPTS
     fourclass = args.prompt in FOURCLASS_PROMPTS
-    sys_text = (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else
+    sys_text = (prompt_phq8_items.SYSTEM_PROMPT if items_mode else
+                claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else
                 prompt_rubric.system_prompt(args.dataset, args.prompt) if rubric else
                 system_prompt_zeroshot(args.dataset) if zs_v3 else
                 system_prompt(args.dataset, MANYSHOT_VARIANT.get(args.prompt)))
@@ -670,7 +675,8 @@ def main(argv=None, generator_factory=None) -> None:
             "experiment": ("Qwen3.8-27B with the Opus rubric (no examples)" if rubric else
                            "Qwen3.8-27B many-shot with generated explanation (advisor prompt)"),
             "dataset": args.dataset,
-            "protocol": (f"zero-shot PHQ-8 item scores (label = sum >= 10), official {args.targets} subjects"
+            "protocol": (f"zero-shot PHQ-8 item scores{' with per-item evidence' if items_mode else ''} "
+                         f"(label = sum >= 10), official {args.targets} subjects"
                          if zs_phq8 else
                          f"{args.prompt} (Opus rubric from DAIC train+dev) + one transcript, no examples; "
                          + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
@@ -684,7 +690,8 @@ def main(argv=None, generator_factory=None) -> None:
                          else ("LOPO: each participant classified after the other 119" if args.n_shots is None
                                else f"LOPO: each participant classified after the first {args.n_shots} of the other "
                                     "119 (fixed order, target removed)")),
-            "prompt_version": ("claude_zeroshot_v4" if zs_phq8 else args.prompt if rubric
+            "prompt_version": (prompt_phq8_items.PROMPT_VERSION if items_mode else
+                               "claude_zeroshot_v4" if zs_phq8 else args.prompt if rubric
                                else f"{PROMPT_VERSION}_zeroshot" if zs_v3
                                else PROMPT_VERSION if args.prompt == "v3_advisor" else args.prompt),
             "system_prompt": sys_text, "n_shots_arg": args.n_shots,
@@ -755,7 +762,11 @@ def main(argv=None, generator_factory=None) -> None:
             answer = tok.decode([i for i in gen_ids if i not in eos], skip_special_tokens=False)
             items = None
             crit, model_total = None, None
-            if zs_phq8:
+            item_details = None
+            if items_mode:
+                pred, explanation, item_details = prompt_phq8_items.parse_answer(answer)
+                items = [i["score"] for i in item_details] if item_details is not None else None
+            elif zs_phq8:
                 pred, explanation, items = claude_prompts.parse_items_answer(answer)
             elif rubric:
                 pred, explanation, crit, model_total = prompt_rubric.parse_answer(answer)
@@ -800,6 +811,8 @@ def main(argv=None, generator_factory=None) -> None:
                 rec["peak_gpu_gb"] = gen.peak_gb()
             if zs_phq8:
                 rec["phq8_items"], rec["phq8_total"] = items, (sum(items) if items is not None else None)
+                if items_mode:
+                    rec["phq8_item_details"] = item_details
             if rubric:
                 rule_pred, rule_total = (prompt_rubric.rule_label(crit) if args.prompt == "rubric_v1"
                                          else (None, None))

@@ -1,0 +1,11 @@
+schema_version: audiollm.experiment_lane.v1
+experiment_id: feat-qwen-phq8-items-20261209
+slug: qwen-phq8-items
+tier: 2
+branch: agent/feat-qwen-phq8-items
+worktree: /home/emre/Projects/AudioLLM/worktrees/LLM-Depression-feat-qwen-phq8-items
+parent_branch: main
+parent_sha: f304c06754811feee46a627771858fe883dd6085
+created_at_utc: "2026-12-09T09:41:39Z"
+experiment_group_path: null
+type: complementary

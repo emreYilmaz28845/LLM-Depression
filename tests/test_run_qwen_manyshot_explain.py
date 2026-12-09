@@ -674,3 +674,57 @@ def test_main_folds_end_to_end_fold_mean_metrics(tmp_path, monkeypatch):
     per = [m["per_fold"][k]["macro_f1"] for k in ("0", "1", "2")]
     assert per[1] == per[2] == 1.0 and per[0] < 1.0
     assert m["fold_mean_macro_f1"] == pytest.approx(sum(per) / 3, abs=1e-4)
+
+
+# --------------------------------------------------------------------------- phq8_items
+
+
+def _items_json(scores, explanation="e"):
+    items = [{"item": k, "score": s, "evidence": "none" if s == 0 else f"quote {k}", "reason": f"r{k}"}
+             for k, s in enumerate(scores, 1)]
+    return json.dumps({"items": items, "explanation": explanation})
+
+
+def test_phq8_items_parse():
+    from experiments.manyshot_qwen_explain import prompt_phq8_items as pi
+
+    label, expl, items = pi.parse_answer("Sure.\n" + _items_json([2, 2, 1, 2, 1, 1, 1, 0], "x"))
+    assert label == 1 and expl == "x" and [i["score"] for i in items] == [2, 2, 1, 2, 1, 1, 1, 0]
+    assert items[0] == {"item": 1, "score": 2, "evidence": "quote 1", "reason": "r1"}
+    assert pi.parse_answer(_items_json([1] * 8))[0] == 0
+    assert pi.parse_answer(_items_json([1] * 7)) == (None, "", None)
+    assert pi.parse_answer(_items_json([4] + [0] * 7)) == (None, "", None)
+    assert pi.parse_answer('{"items": [1, 1, 1, 1, 1, 1, 1, 1]}') == (None, "", None)
+    assert pi.parse_answer("no json") == (None, "", None)
+    for k, t in enumerate(pi.PHQ8_ITEMS, 1):
+        assert f"{k}. {t}" in pi.SYSTEM_PROMPT
+
+
+def test_phq8_items_run_records_item_details(tmp_path, monkeypatch):
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_phq8_items as pi
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest = tmp_path / "m.jsonl"
+    _write_daic_manifest(manifest)
+    FakeGenerator.answers = {
+        "302": _items_json([2, 2, 1, 2, 1, 1, 1, 0]),
+        "305": _items_json([1] * 8),
+        "308": '{"items": [3, 3, 3], "explanation": "bad"}',
+        "311": _items_json([0] * 8),
+    }
+    task = mod.build_tasks("daic", mod.load_subjects("daic", manifest), 0, "phq8_items")[0]
+    system, user = mod.prompt_texts("daic", task, "phq8_items")
+    assert system == pi.SYSTEM_PROMPT and user.startswith("### Participant (classify this one)")
+    out = tmp_path / "out"
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--out-dir", str(out),
+              "--allow-other-manifest", "--prompt", "phq8_items"], generator_factory=FakeGenerator)
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert by["302"]["pred"] == 1 and by["302"]["phq8_total"] == 10
+    assert by["302"]["phq8_item_details"][1]["evidence"] == "quote 2"
+    assert by["305"]["pred"] == 0 and by["308"]["pred"] is None and by["308"]["phq8_item_details"] is None
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "phq8_items_v1" and info["system_prompt"] == pi.SYSTEM_PROMPT
+    with pytest.raises(ValueError, match="DAIC only"):
+        mod.build_tasks("turkish", {}, 0, "phq8_items")
