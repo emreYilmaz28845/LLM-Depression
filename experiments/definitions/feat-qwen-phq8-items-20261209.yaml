@@ -1,0 +1,44 @@
+schema_version: audiollm.experiment_group.v1
+group_id: feat-qwen-phq8-items-20261209
+title: Qwen3.8-27B zero-shot PHQ-8 item scoring with per-item evidence (DAIC)
+research_question: >-
+  User (2026-12-09): instead of a rubric induced from model explanations, give
+  Qwen3.8-27B the PHQ-8 questionnaire and one transcript, ask it to score every
+  item and justify each score with a transcript quote and a reason. Is the label
+  (sum >= 10) as good as zero-shot v4 / many-shot, and do the item scores and
+  quotes match the participant's real PHQ-8 item answers (explanation check)?
+dataset: >-
+  DAIC-WOZ text (reference manifest sha256 8d96abc2..., full participant
+  transcripts), 47 official test subjects; real PHQ-8 item scores from the AVEC
+  2017 split csv files for the item-level check.
+baseline: >-
+  DAIC test 47: Qwen3.8 zeroshot_phq8 (Claude v4 prompt, one explanation; PR
+  #331), Qwen3.8 142-shot v3_advisor, Opus v4.
+treatment: >-
+  experiments/manyshot_qwen_explain/run_qwen_manyshot_explain.py --prompt
+  phq8_items (prompt_phq8_items.py, version phq8_items_v1). Same head and item
+  wording as v4; answer = 8 x {score, evidence quote, reason} + overall
+  explanation. Label by code: sum >= 10. Greedy, thinking off, max 1536 new
+  tokens; INVALID = wrong.
+expected_seeds:
+  - 0
+expected_folds:
+  - 0
+primary_metric:
+  namespace: headline/binary_strict
+  name: macro_f1
+  backend: qwen38_phq8_items_generated_total
+  aggregation: subject_level
+  evaluation_view: full_transcript_subject
+comparison_rule: >-
+  Pooled subject-level Macro-F1, Positive-F1 and UAR with the confusion matrix
+  on the 47 official test subjects, paired bootstrap against the baselines; item
+  level: per-item agreement with the real PHQ-8 item scores, total MAE/Spearman.
+  One run, no SD.
+exclusions:
+  - lora_training
+  - turkish
+  - extra_seeds
+  - prompt_tuning_on_test_results
+github_issue: null
+github_pr: null
