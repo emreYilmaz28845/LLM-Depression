@@ -754,3 +754,35 @@ def test_main_turkish_folds_fourclass_uses_bdi_band(tmp_path, monkeypatch):
         mod.main(["--dataset", "turkish", "--manifest", str(manifest), "--model-dir", str(tmp_path),
                   "--allow-other-manifest", "--protocol", "folds", "--folds-csv", str(folds),
                   "--out-dir", str(tmp_path / "bad"), "--prompt", "v3_exclude"], generator_factory=FakeGenerator)
+
+
+def test_main_daic_cv_rubric_kimi_uses_the_target_fold_rubric(tmp_path, monkeypatch):
+    """Kimi rubric (2026-12-09): each CV target gets its own fold's rubric, no examples; criteria are summed in code."""
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_rubric
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest, folds = tmp_path / "m.jsonl", tmp_path / "folds.csv"
+    _write_daic_manifest(manifest)
+    ids = [str(300 + i) for i in range(12)]
+    _write_folds(folds, "daic", ids, {s: int((int(s) - 300) % 2 == 0) for s in ids})
+    FakeGenerator.answers = {s: '{"criteria_scores": {"A": 2, "B": 3}, "total": 5, "label": "Depressed", '
+                                '"explanation": "e"}' for s in ids}
+    base = ["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--allow-other-manifest",
+            "--protocol", "folds", "--folds-csv", str(folds), "--prompt", "rubric_kimi"]
+    out = tmp_path / "kimi"
+    mod.main(base + ["--out-dir", str(out)], generator_factory=FakeGenerator)
+    recs = [json.loads(line) for line in (out / "responses.jsonl").read_text().splitlines()]
+    assert sorted(r["subject_id"] for r in recs) == ids
+    assert all(r["example_subjects"] == [] and r["criteria_sum"] == 5 and r["pred"] == 1 for r in recs)
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prefix_sha256_unique"] == 3  # one rubric (prefix) per fold
+    assert "fold0.md" not in info["system_prompt"] and prompt_rubric.rubric_text("rubric_kimi", 0) in info["system_prompt"]
+    assert json.loads((out / "metrics.json").read_text())["n_folds"] == 3
+    assert prompt_rubric.criteria_sum({"a": 1, "b": -1}) is None
+    with pytest.raises(ValueError, match="needs the target's CV fold"):
+        prompt_rubric.rubric_text("rubric_kimi", None)
+    with pytest.raises(ValueError, match="needs --protocol folds"):  # official split: no fold, no rubric
+        mod.main(base[:-6] + ["--prompt", "rubric_kimi", "--out-dir", str(tmp_path / "bad")],
+                 generator_factory=FakeGenerator)

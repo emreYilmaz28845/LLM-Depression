@@ -29,6 +29,18 @@ RUBRICS = {
     "rubric_v2_exclude": (Path(__file__).with_name("rubric_v2_exclude.md"),
                           "badd25545fb1509a29ac10ee7b01859825b40b489c95b0bc48ec360190e72505"),
 }
+# Kimi K3.1 Pro rubrics (2026-12-09), one per DAIC 5-fold CV fold (daic_cv5_seed100_folds.csv), written from the
+# Qwen zero-shot CV explanations + gold labels of the OTHER four folds (MN5 kimi_rubric/out/daic_zero_think30k).
+# Cenk Hoca 2026-12-07: rubric from the model's explanations, no Opus. Criteria and threshold differ per fold, so the
+# generated label is the result and the sum of the model's criterion scores is the secondary score.
+KIMI_RUBRICS = {
+    0: "896a2bd4de7f53bc801ba9b45ad28f5dd44e3dbe3d29c1262959e1df3220e4c8",
+    1: "da00e0f6fa59dbc8b3452a60b0adb11d36b4669a4ab56b3fa8977675f0fe26db",
+    2: "ebefabb3c4b14b8855f37c3266cf0727ec910e48669c46a0e3d3dc4c6be2f0e1",
+    3: "f6632b717b85001525baff9f8199095b15418d26933e2a3cfa03455f52e3d2a0",
+    4: "f1a329ffffee8a3ebe7c2830d653de51aaf7a82f6099972a27764e80abd3b11d",
+}
+KIMI_DIR = Path(__file__).with_name("rubrics_kimi")
 # Allowed score range per criterion, as written in the rubric.
 CRITERIA_RANGE = {"C1": (0, 3), "C2": (0, 2), "C3": (0, 2), "C4": (0, 1), "C5": (0, 1), "C6": (0, 2),
                   "C7": (0, 1), "C8": (0, 3), "C9": (0, 2), "C10": (0, 1), "C11": (0, 2), "C12": (-2, 0)}
@@ -36,8 +48,13 @@ TURKISH_NOTE = ("The rubric was written for English interviews labelled with the
                 "this participant says in Turkish; its decision rule still gives the label.")
 
 
-def rubric_text(version: str = "rubric_v1") -> str:
-    path, pinned = RUBRICS[version]
+def rubric_text(version: str = "rubric_v1", fold: int | None = None) -> str:
+    if version == "rubric_kimi":
+        if fold not in KIMI_RUBRICS:
+            raise ValueError("rubric_kimi needs the target's CV fold (0-4).")
+        path, pinned = KIMI_DIR / f"fold{fold}.md", KIMI_RUBRICS[fold]
+    else:
+        path, pinned = RUBRICS[version]
     text = path.read_text()
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     if digest != pinned:
@@ -45,7 +62,7 @@ def rubric_text(version: str = "rubric_v1") -> str:
     return text.strip()
 
 
-def system_prompt(dataset: str, version: str = "rubric_v1") -> str:
+def system_prompt(dataset: str, version: str = "rubric_v1", fold: int | None = None) -> str:
     if version != "rubric_v1" and dataset != "daic":
         raise ValueError("OZY-183 rubrics are DAIC only.")
     return ("You are assisting a research study on depression screening from interview transcripts. "
@@ -53,7 +70,7 @@ def system_prompt(dataset: str, version: str = "rubric_v1") -> str:
             + "Score the participant whose transcript follows with the rubric below, then give the label the rubric's "
               "decision rule gives. Answer with exactly one JSON object and nothing else, in the rubric's output "
               "format." + ("\n\n" + TURKISH_NOTE if dataset == "turkish" else "")
-            + "\n\nRUBRIC\n\n" + rubric_text(version))
+            + "\n\nRUBRIC\n\n" + rubric_text(version, fold))
 
 
 def target_block(target: dict) -> str:
@@ -111,4 +128,14 @@ def rule_label(crit: dict | None) -> tuple[int | None, int | None]:
     return 0, total
 
 
-__all__ = ["LABEL_TEXT", "PROMPT_VERSION", "parse_answer", "rule_label", "system_prompt", "target_block"]
+def criteria_sum(crit: dict | None) -> int | None:
+    """Sum of the model's integer criterion scores (the Kimi rubrics differ per fold, so no range check)."""
+    if not isinstance(crit, dict) or not crit:
+        return None
+    vals = list(crit.values())
+    if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in vals):
+        return None
+    return sum(vals)
+
+
+__all__ = ["criteria_sum", "LABEL_TEXT", "PROMPT_VERSION", "parse_answer", "rule_label", "system_prompt", "target_block"]

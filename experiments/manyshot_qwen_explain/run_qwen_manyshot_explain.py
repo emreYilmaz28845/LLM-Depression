@@ -67,9 +67,10 @@ from experiments.manyshot_qwen_explain import ozy183, prompt_rubric  # noqa: E40
 # OZY-183 (DAIC only, PHQ-8 8-12 = not confident): v3_fourclass / v3_exclude = v3_advisor with four-class example
 # labels (answer adds "confidence") or with the not-confident examples removed; rubric_v2_fourclass / rubric_v2_exclude
 # = rubrics Opus wrote from the same two example variants.
+# rubric_kimi = Kimi K3.1 Pro rubric of the target's CV fold + one transcript, no examples (DAIC 5-fold CV only).
 PROMPTS = ("v3_advisor", "zeroshot_phq8", "rubric_v1", "v3_fourclass", "v3_exclude", "rubric_v2_fourclass",
-           "rubric_v2_exclude")
-RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude")
+           "rubric_v2_exclude", "rubric_kimi")
+RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude", "rubric_kimi")
 MANYSHOT_VARIANT = {"v3_fourclass": "fourclass", "v3_exclude": "exclude"}
 FOURCLASS_PROMPTS = ("v3_fourclass", "rubric_v2_fourclass")
 
@@ -256,6 +257,8 @@ def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt:
         targets = sorted((s for s in subjects.values() if s["split"] in splits), key=lambda s: int(s["subject_id"]))
         return [{"target": t, "shots": []} for t in targets]
     if prompt in RUBRIC_PROMPTS:
+        if prompt == "rubric_kimi":
+            raise ValueError("rubric_kimi needs --protocol folds (one rubric per CV fold).")
         if prompt != "rubric_v1" and dataset != "daic":
             raise ValueError("OZY-183 rubrics are DAIC only.")
         if dataset == "daic":
@@ -335,7 +338,8 @@ def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[
         return (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4,
                 claude_prompts.target_block(task["target"], zero_shot=True))
     if prompt in RUBRIC_PROMPTS:
-        return prompt_rubric.system_prompt(dataset, prompt), prompt_rubric.target_block(task["target"])
+        return (prompt_rubric.system_prompt(dataset, prompt, task.get("fold")),
+                prompt_rubric.target_block(task["target"]))
     return (system_with_shots(dataset, task["shots"], MANYSHOT_VARIANT.get(prompt)),
             target_block(task["target"], zero_shot=not task["shots"]))
 
@@ -636,9 +640,11 @@ def main(argv=None, generator_factory=None) -> None:
         else:
             ozy183.attach_phq(subjects, args.phq_dir)
     if folds_protocol:
-        allowed = ("v3_advisor", "v3_fourclass") if args.dataset in ("daic", "turkish") else ("v3_advisor",)
+        allowed = (("v3_advisor", "v3_fourclass", "rubric_kimi") if args.dataset == "daic"
+                   else ("v3_advisor", "v3_fourclass") if args.dataset == "turkish" else ("v3_advisor",))
         if args.prompt not in allowed or args.targets != "test":
-            raise SystemExit("--protocol folds: v3_advisor (all datasets) or v3_fourclass (DAIC CV, Turkish) only.")
+            raise SystemExit("--protocol folds: v3_advisor (all datasets), v3_fourclass (DAIC CV, Turkish) or "
+                             "rubric_kimi (DAIC CV) only.")
         if not args.folds_csv:
             raise SystemExit("--protocol folds needs --folds-csv.")
         folds_sha = sha256_file(args.folds_csv)
@@ -646,7 +652,7 @@ def main(argv=None, generator_factory=None) -> None:
         if folds_sha != ref_folds and not args.allow_other_manifest:
             raise SystemExit(f"Fold file sha256 {folds_sha[:12]} is not the reference ({ref_folds[:12]}).")
         tasks = build_fold_tasks(subjects, load_folds(args.folds_csv, args.dataset, subjects), args.shot_seed,
-                                 args.n_shots)
+                                 0 if args.prompt == "rubric_kimi" else args.n_shots)
     else:
         tasks = build_tasks(args.dataset, subjects, args.shot_seed, args.prompt, args.targets, args.n_shots)
     fold_name = ("DAIC 5-fold CV over all 189 (daic_cv5_seed100_folds.csv)" if args.dataset == "daic"
@@ -656,7 +662,7 @@ def main(argv=None, generator_factory=None) -> None:
     rubric = args.prompt in RUBRIC_PROMPTS
     fourclass = args.prompt in FOURCLASS_PROMPTS
     sys_text = (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else
-                prompt_rubric.system_prompt(args.dataset, args.prompt) if rubric else
+                prompt_rubric.system_prompt(args.dataset, args.prompt, tasks[0].get("fold")) if rubric else
                 system_prompt_zeroshot(args.dataset) if zs_v3 else
                 system_prompt(args.dataset, MANYSHOT_VARIANT.get(args.prompt)))
     if args.limit:
@@ -684,11 +690,15 @@ def main(argv=None, generator_factory=None) -> None:
         planned = plan(args.dataset, tasks, renderer, args.prompt)
         prompt_tokens = [len(p["prefix_ids"]) + len(p["suffix_ids"]) for p in planned]
         info = {
-            "experiment": ("Qwen3.8-27B with the Opus rubric (no examples)" if rubric else
+            "experiment": ("Qwen3.8-27B with the Kimi K3.1 rubric of the target's CV fold (no examples)"
+                           if args.prompt == "rubric_kimi" else
+                           "Qwen3.8-27B with the Opus rubric (no examples)" if rubric else
                            "Qwen3.8-27B many-shot with generated explanation (advisor prompt)"),
             "dataset": args.dataset,
             "protocol": (f"zero-shot PHQ-8 item scores (label = sum >= 10), official {args.targets} subjects"
                          if zs_phq8 else
+                         (f"{fold_name}: Kimi K3.1 rubric written from the other folds' zero-shot explanations + one "
+                          "transcript, no examples") if args.prompt == "rubric_kimi" else
                          f"{args.prompt} (Opus rubric from DAIC train+dev) + one transcript, no examples; "
                          + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
                          if rubric else
@@ -726,7 +736,8 @@ def main(argv=None, generator_factory=None) -> None:
             "versions": {"python": platform.python_version()},
         }
         if rubric:
-            info["rubric_sha256"] = prompt_rubric.RUBRICS[args.prompt][1]
+            info["rubric_sha256"] = (prompt_rubric.KIMI_RUBRICS if args.prompt == "rubric_kimi"
+                                     else prompt_rubric.RUBRICS[args.prompt][1])
         if args.prompt in MANYSHOT_VARIANT or args.prompt in ("rubric_v2_fourclass", "rubric_v2_exclude"):
             info["ozy183"] = {"band_not_confident": list(ozy183.BANDS.get(args.dataset, ozy183.BAND)),
                               "band_scale": "BDI-II" if args.dataset == "turkish" else "PHQ-8",
@@ -822,7 +833,8 @@ def main(argv=None, generator_factory=None) -> None:
             if rubric:
                 rule_pred, rule_total = (prompt_rubric.rule_label(crit) if args.prompt == "rubric_v1"
                                          else (None, None))
-                rec.update(criteria_scores=crit, model_total=model_total, rule_total=rule_total, rule_pred=rule_pred)
+                rec.update(criteria_scores=crit, model_total=model_total, rule_total=rule_total, rule_pred=rule_pred,
+                           criteria_sum=prompt_rubric.criteria_sum(crit))
             if fourclass:
                 rec["confidence"] = parse_confidence(answer)
             if "phq8" in p["target"]:
@@ -863,6 +875,7 @@ def main(argv=None, generator_factory=None) -> None:
             m["n_model_total_missing"] = sum(x is None for x in tot)
             if all(x is not None for x in tot) and len({r["label"] for r in records}) == 2:
                 m["auroc_model_total"] = round(_auroc([r["label"] for r in records], tot), 4)
+            m["n_criteria_sum_missing"] = sum(r.get("criteria_sum") is None for r in records)
         if fourclass:
             m["ozy183_confidence"] = confidence_metrics(records)
         if folds_protocol:
