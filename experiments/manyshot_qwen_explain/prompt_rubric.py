@@ -39,6 +39,12 @@ KIMI_RUBRICS = {
     "fold2": "ebefabb3c4b14b8855f37c3266cf0727ec910e48669c46a0e3d3dc4c6be2f0e1",
     "fold3": "f6632b717b85001525baff9f8199095b15418d26933e2a3cfa03455f52e3d2a0",
     "fold4": "f1a329ffffee8a3ebe7c2830d653de51aaf7a82f6099972a27764e80abd3b11d",
+    "traindev": "222fb8921c6b5b955f4bb94551c6196bd051708eb59713cf1796a69efccef468",
+    "tr_fold0": "f0d06ff27364a9fe480d22708024e56c426c1f221a8b8cfaa970f056b12bacdf",
+    "tr_fold1": "081a6e564930c85b5956b0d71c2b53c3e8f77cedf442d6d20bfd48da1025abb1",
+    "tr_fold2": "84e9f2a40cdb5b65b30ee3dd64827b8a425fb1dc4db796e16e55accdcb8aa398",
+    "tr_fold3": "4b68bebb9ce439815d107b65018460f99eb03d8fe77ea1ac8001a915fce01c4c",
+    "tr_fold4": "11383a093c6f3a61987b3875b0efa906238338be80547b8858d94a339b49e618",
 }
 # Added 2026-12-09 (MN5 kimi_rubric/out/extra_think30k, build_prompts_extra.py): "traindev" = ONE rubric from the
 # zero-shot explanations + labels of the 142 official DAIC train+dev subjects, for the official test 47;
