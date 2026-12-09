@@ -781,11 +781,10 @@ def test_main_daic_cv_rubric_kimi_uses_the_target_fold_rubric(tmp_path, monkeypa
     assert "fold0.md" not in info["system_prompt"] and prompt_rubric.rubric_text("rubric_kimi", 0) in info["system_prompt"]
     assert json.loads((out / "metrics.json").read_text())["n_folds"] == 3
     assert prompt_rubric.criteria_sum({"a": 1, "b": -1}) is None
-    with pytest.raises(ValueError, match="needs the target's CV fold"):
-        prompt_rubric.rubric_text("rubric_kimi", None)
-    with pytest.raises(ValueError, match="traindev is not pinned"):  # official split -> train+dev rubric
-        mod.main(base[:-6] + ["--prompt", "rubric_kimi", "--out-dir", str(tmp_path / "bad")],
-                 generator_factory=FakeGenerator)
+    with pytest.raises(ValueError, match="not pinned"):
+        prompt_rubric.rubric_text("rubric_kimi", 7)
+    with pytest.raises(ValueError, match="Turkish needs the target's CV fold"):
+        prompt_rubric.rubric_text("rubric_kimi", None, "turkish")
 
 
 def test_main_rubric_kimi_daic_test_and_turkish_folds(tmp_path, monkeypatch):
