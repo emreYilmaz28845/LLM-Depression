@@ -34,12 +34,16 @@ RUBRICS = {
 # Cenk Hoca 2026-12-07: rubric from the model's explanations, no Opus. Criteria and threshold differ per fold, so the
 # generated label is the result and the sum of the model's criterion scores is the secondary score.
 KIMI_RUBRICS = {
-    0: "896a2bd4de7f53bc801ba9b45ad28f5dd44e3dbe3d29c1262959e1df3220e4c8",
-    1: "da00e0f6fa59dbc8b3452a60b0adb11d36b4669a4ab56b3fa8977675f0fe26db",
-    2: "ebefabb3c4b14b8855f37c3266cf0727ec910e48669c46a0e3d3dc4c6be2f0e1",
-    3: "f6632b717b85001525baff9f8199095b15418d26933e2a3cfa03455f52e3d2a0",
-    4: "f1a329ffffee8a3ebe7c2830d653de51aaf7a82f6099972a27764e80abd3b11d",
+    "fold0": "896a2bd4de7f53bc801ba9b45ad28f5dd44e3dbe3d29c1262959e1df3220e4c8",
+    "fold1": "da00e0f6fa59dbc8b3452a60b0adb11d36b4669a4ab56b3fa8977675f0fe26db",
+    "fold2": "ebefabb3c4b14b8855f37c3266cf0727ec910e48669c46a0e3d3dc4c6be2f0e1",
+    "fold3": "f6632b717b85001525baff9f8199095b15418d26933e2a3cfa03455f52e3d2a0",
+    "fold4": "f1a329ffffee8a3ebe7c2830d653de51aaf7a82f6099972a27764e80abd3b11d",
 }
+# Added 2026-12-09 (MN5 kimi_rubric/out/extra_think30k, build_prompts_extra.py): "traindev" = ONE rubric from the
+# zero-shot explanations + labels of the 142 official DAIC train+dev subjects, for the official test 47;
+# "tr_fold{k}" = Turkish LoRA outer fold k (fold_assignments.csv), from the other Turkish folds' zero-shot
+# explanations + BDI labels (Kimi runs on MN5, so Turkish data stays local).
 KIMI_DIR = Path(__file__).with_name("rubrics_kimi")
 # Allowed score range per criterion, as written in the rubric.
 CRITERIA_RANGE = {"C1": (0, 3), "C2": (0, 2), "C3": (0, 2), "C4": (0, 1), "C5": (0, 1), "C6": (0, 2),
@@ -48,11 +52,23 @@ TURKISH_NOTE = ("The rubric was written for English interviews labelled with the
                 "this participant says in Turkish; its decision rule still gives the label.")
 
 
-def rubric_text(version: str = "rubric_v1", fold: int | None = None) -> str:
+def kimi_key(dataset: str, fold: int | None) -> str:
+    """Which Kimi rubric a target gets: its DAIC CV fold, DAIC train+dev (official test), or its Turkish fold."""
+    if dataset == "daic":
+        return "traindev" if fold is None else f"fold{fold}"
+    if dataset == "turkish":
+        if fold is None:
+            raise ValueError("rubric_kimi on Turkish needs the target's CV fold (0-4).")
+        return f"tr_fold{fold}"
+    raise ValueError(f"rubric_kimi: no Kimi rubric for {dataset}.")
+
+
+def rubric_text(version: str = "rubric_v1", fold: int | None = None, dataset: str = "daic") -> str:
     if version == "rubric_kimi":
-        if fold not in KIMI_RUBRICS:
-            raise ValueError("rubric_kimi needs the target's CV fold (0-4).")
-        path, pinned = KIMI_DIR / f"fold{fold}.md", KIMI_RUBRICS[fold]
+        key = kimi_key(dataset, fold)
+        if key not in KIMI_RUBRICS:
+            raise ValueError(f"Kimi rubric {key} is not pinned (needs the target's CV fold 0-4, or the rubric file).")
+        path, pinned = KIMI_DIR / f"{key}.md", KIMI_RUBRICS[key]
     else:
         path, pinned = RUBRICS[version]
     text = path.read_text()
@@ -63,14 +79,15 @@ def rubric_text(version: str = "rubric_v1", fold: int | None = None) -> str:
 
 
 def system_prompt(dataset: str, version: str = "rubric_v1", fold: int | None = None) -> str:
-    if version != "rubric_v1" and dataset != "daic":
+    if version not in ("rubric_v1", "rubric_kimi") and dataset != "daic":
         raise ValueError("OZY-183 rubrics are DAIC only.")
+    note = dataset == "turkish" and version != "rubric_kimi"  # Kimi's Turkish rubrics were written for Turkish
     return ("You are assisting a research study on depression screening from interview transcripts. "
             + DATASET_CONTEXT[dataset] + "\n\n"
             + "Score the participant whose transcript follows with the rubric below, then give the label the rubric's "
               "decision rule gives. Answer with exactly one JSON object and nothing else, in the rubric's output "
-              "format." + ("\n\n" + TURKISH_NOTE if dataset == "turkish" else "")
-            + "\n\nRUBRIC\n\n" + rubric_text(version, fold))
+              "format." + ("\n\n" + TURKISH_NOTE if note else "")
+            + "\n\nRUBRIC\n\n" + rubric_text(version, fold, dataset))
 
 
 def target_block(target: dict) -> str:

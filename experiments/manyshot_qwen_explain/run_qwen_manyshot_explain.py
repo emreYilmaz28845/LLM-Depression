@@ -257,9 +257,9 @@ def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt:
         targets = sorted((s for s in subjects.values() if s["split"] in splits), key=lambda s: int(s["subject_id"]))
         return [{"target": t, "shots": []} for t in targets]
     if prompt in RUBRIC_PROMPTS:
-        if prompt == "rubric_kimi":
-            raise ValueError("rubric_kimi needs --protocol folds (one rubric per CV fold).")
-        if prompt != "rubric_v1" and dataset != "daic":
+        if prompt == "rubric_kimi" and dataset != "daic":
+            raise ValueError("rubric_kimi on Turkish needs --protocol folds (one rubric per CV fold).")
+        if prompt not in ("rubric_v1", "rubric_kimi") and dataset != "daic":
             raise ValueError("OZY-183 rubrics are DAIC only.")
         if dataset == "daic":
             splits = (DAIC_EVAL_SPLIT,) if targets_split == "test" else DAIC_SHOT_SPLITS
@@ -641,10 +641,10 @@ def main(argv=None, generator_factory=None) -> None:
             ozy183.attach_phq(subjects, args.phq_dir)
     if folds_protocol:
         allowed = (("v3_advisor", "v3_fourclass", "rubric_kimi") if args.dataset == "daic"
-                   else ("v3_advisor", "v3_fourclass") if args.dataset == "turkish" else ("v3_advisor",))
+                   else ("v3_advisor", "v3_fourclass", "rubric_kimi") if args.dataset == "turkish" else ("v3_advisor",))
         if args.prompt not in allowed or args.targets != "test":
             raise SystemExit("--protocol folds: v3_advisor (all datasets), v3_fourclass (DAIC CV, Turkish) or "
-                             "rubric_kimi (DAIC CV) only.")
+                             "rubric_kimi (DAIC CV, Turkish) only.")
         if not args.folds_csv:
             raise SystemExit("--protocol folds needs --folds-csv.")
         folds_sha = sha256_file(args.folds_csv)
@@ -690,15 +690,20 @@ def main(argv=None, generator_factory=None) -> None:
         planned = plan(args.dataset, tasks, renderer, args.prompt)
         prompt_tokens = [len(p["prefix_ids"]) + len(p["suffix_ids"]) for p in planned]
         info = {
-            "experiment": ("Qwen3.8-27B with the Kimi K3.1 rubric of the target's CV fold (no examples)"
+            "experiment": (("Qwen3.8-27B with the Kimi K3.1 rubric of the target's CV fold (no examples)"
+                            if folds_protocol else
+                            "Qwen3.8-27B with the Kimi K3.1 rubric from DAIC train+dev (no examples)")
                            if args.prompt == "rubric_kimi" else
                            "Qwen3.8-27B with the Opus rubric (no examples)" if rubric else
                            "Qwen3.8-27B many-shot with generated explanation (advisor prompt)"),
             "dataset": args.dataset,
             "protocol": (f"zero-shot PHQ-8 item scores (label = sum >= 10), official {args.targets} subjects"
                          if zs_phq8 else
-                         (f"{fold_name}: Kimi K3.1 rubric written from the other folds' zero-shot explanations + one "
-                          "transcript, no examples") if args.prompt == "rubric_kimi" else
+                         ((f"{fold_name}: Kimi K3.1 rubric written from the other folds' zero-shot explanations + one "
+                           "transcript, no examples") if folds_protocol else
+                          f"Kimi K3.1 rubric written from the 142 DAIC train+dev zero-shot explanations + one "
+                          f"transcript, no examples; official {args.targets} subjects")
+                         if args.prompt == "rubric_kimi" else
                          f"{args.prompt} (Opus rubric from DAIC train+dev) + one transcript, no examples; "
                          + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
                          if rubric else

@@ -783,6 +783,68 @@ def test_main_daic_cv_rubric_kimi_uses_the_target_fold_rubric(tmp_path, monkeypa
     assert prompt_rubric.criteria_sum({"a": 1, "b": -1}) is None
     with pytest.raises(ValueError, match="needs the target's CV fold"):
         prompt_rubric.rubric_text("rubric_kimi", None)
-    with pytest.raises(ValueError, match="needs --protocol folds"):  # official split: no fold, no rubric
+    with pytest.raises(ValueError, match="traindev is not pinned"):  # official split -> train+dev rubric
         mod.main(base[:-6] + ["--prompt", "rubric_kimi", "--out-dir", str(tmp_path / "bad")],
                  generator_factory=FakeGenerator)
+
+
+def test_main_rubric_kimi_daic_test_and_turkish_folds(tmp_path, monkeypatch):
+    """Kimi rubrics (2026-12-09): DAIC official test gets the train+dev rubric; a Turkish target its fold's rubric,
+    without the 'written for English' note."""
+    import hashlib
+
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_rubric as pr
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    rdir = tmp_path / "rubrics"
+    rdir.mkdir()
+    pins = {}
+    for key in ["traindev"] + [f"tr_fold{k}" for k in range(3)]:
+        text = f"# rubric {key}\nTotal >= 3: Depressed."
+        (rdir / f"{key}.md").write_text(text)
+        pins[key] = hashlib.sha256(text.encode()).hexdigest()
+    monkeypatch.setattr(pr, "KIMI_DIR", rdir)
+    monkeypatch.setattr(pr, "KIMI_RUBRICS", pins)
+    answer = '{"criteria_scores": {"A": 1, "B": 3}, "total": 4, "label": "Depressed", "explanation": "e"}'
+
+    manifest = tmp_path / "d.jsonl"
+    _write_daic_manifest(manifest)
+    out = tmp_path / "daic"
+    FakeGenerator.answers = {str(300 + i): answer for i in range(12)}
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--prompt", "rubric_kimi", "--out-dir", str(out)],
+             generator_factory=FakeGenerator)
+    info = json.loads((out / "run_info.json").read_text())
+    assert "rubric traindev" in info["system_prompt"] and info["prefix_sha256_unique"] == 1
+    assert "train+dev" in info["protocol"]
+    recs = [json.loads(line) for line in (out / "responses.jsonl").read_text().splitlines()]
+    assert len(recs) == info["n_targets"] > 0 and all(r["criteria_sum"] == 4 for r in recs)
+
+    scores = {"t0": 5.0, "t1": 15.0, "t2": 17.0, "t3": 19.0, "t4": 25.0, "t5": 30.0}
+    tman = tmp_path / "t.jsonl"
+    with tman.open("w") as f:
+        for sid, score in scores.items():
+            for cond in ("pos_only_t17", "negative_only_t17"):
+                f.write(json.dumps({"dataset": "turkish", "subject_id": sid, "dataset_variant": cond,
+                                    "sample_id": f"{sid}_{cond}_1", "chunk_id": "1", "question_id": "",
+                                    "audio_path": f"/a/{sid}/{cond}/1.wav", "transcript": f"words of {sid}",
+                                    "label": int(score >= 17), "score": score}) + "\n")
+    folds = tmp_path / "folds.csv"
+    ids = sorted(scores)
+    _write_folds(folds, "turkish", ids, {s: int(scores[s] >= 17) for s in ids})
+    FakeGenerator.answers = {s: answer for s in ids}
+    tout = tmp_path / "tr"
+    tbase = ["--dataset", "turkish", "--manifest", str(tman), "--model-dir", str(tmp_path), "--allow-other-manifest"]
+    mod.main(tbase + ["--protocol", "folds", "--folds-csv", str(folds), "--prompt", "rubric_kimi",
+                      "--out-dir", str(tout)], generator_factory=FakeGenerator)
+    info = json.loads((tout / "run_info.json").read_text())
+    assert info["prefix_sha256_unique"] == 3 and pr.TURKISH_NOTE not in info["system_prompt"]
+    assert "rubric tr_fold0" in info["system_prompt"]
+    recs = [json.loads(line) for line in (tout / "responses.jsonl").read_text().splitlines()]
+    assert sorted(r["subject_id"] for r in recs) == ids and all(r["criteria_sum"] == 4 for r in recs)
+    with pytest.raises(ValueError, match="Turkish needs --protocol folds"):
+        mod.main(tbase + ["--prompt", "rubric_kimi", "--out-dir", str(tmp_path / "bad")],
+                 generator_factory=FakeGenerator)
+    assert pr.TURKISH_NOTE in pr.system_prompt("turkish")  # the Opus rubric keeps its note
