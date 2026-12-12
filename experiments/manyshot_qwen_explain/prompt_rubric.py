@@ -50,6 +50,11 @@ KIMI_RUBRICS = {
 # zero-shot explanations + labels of the 142 official DAIC train+dev subjects, for the official test 47;
 # "tr_fold{k}" = Turkish LoRA outer fold k (fold_assignments.csv), from the other Turkish folds' zero-shot
 # explanations + BDI labels (Kimi runs on MN5, so Turkish data stays local).
+# Yes/No versions (2026-12-12, Cenk Hoca 12-10: rubric items Yes/No): same inputs, examples and order as above
+# (build_prompts_yesno.py, MN5 kimi_rubric/out/yesno_think30k), every criterion a Yes/No question, rule = Yes count >= K.
+# Pinned once the Kimi run has written them; files rubrics_kimi/<key>_yesno.md.
+KIMI_YESNO_RUBRICS: dict[str, str] = {}
+KIMI_PROMPTS = ("rubric_kimi", "rubric_kimi_yesno")
 KIMI_DIR = Path(__file__).with_name("rubrics_kimi")
 # Allowed score range per criterion, as written in the rubric.
 CRITERIA_RANGE = {"C1": (0, 3), "C2": (0, 2), "C3": (0, 2), "C4": (0, 1), "C5": (0, 1), "C6": (0, 2),
@@ -70,11 +75,12 @@ def kimi_key(dataset: str, fold: int | None) -> str:
 
 
 def rubric_text(version: str = "rubric_v1", fold: int | None = None, dataset: str = "daic") -> str:
-    if version == "rubric_kimi":
+    if version in KIMI_PROMPTS:
         key = kimi_key(dataset, fold)
-        if key not in KIMI_RUBRICS:
-            raise ValueError(f"Kimi rubric {key} is not pinned (needs the target's CV fold 0-4, or the rubric file).")
-        path, pinned = KIMI_DIR / f"{key}.md", KIMI_RUBRICS[key]
+        table, suffix = (KIMI_YESNO_RUBRICS, "_yesno") if version == "rubric_kimi_yesno" else (KIMI_RUBRICS, "")
+        if key not in table:
+            raise ValueError(f"Kimi rubric {key}{suffix} is not pinned (needs the target's CV fold 0-4, or the file).")
+        path, pinned = KIMI_DIR / f"{key}{suffix}.md", table[key]
     else:
         path, pinned = RUBRICS[version]
     text = path.read_text()
@@ -85,9 +91,9 @@ def rubric_text(version: str = "rubric_v1", fold: int | None = None, dataset: st
 
 
 def system_prompt(dataset: str, version: str = "rubric_v1", fold: int | None = None) -> str:
-    if version not in ("rubric_v1", "rubric_kimi") and dataset != "daic":
+    if version not in ("rubric_v1",) + KIMI_PROMPTS and dataset != "daic":
         raise ValueError("OZY-183 rubrics are DAIC only.")
-    note = dataset == "turkish" and version != "rubric_kimi"  # Kimi's Turkish rubrics were written for Turkish
+    note = dataset == "turkish" and version not in KIMI_PROMPTS  # Kimi's Turkish rubrics were written for Turkish
     return ("You are assisting a research study on depression screening from interview transcripts. "
             + DATASET_CONTEXT[dataset] + "\n\n"
             + "Score the participant whose transcript follows with the rubric below, then give the label the rubric's "
@@ -118,9 +124,9 @@ def parse_answer(text: str) -> tuple[int | None, str, dict | None, int | None]:
         label = TEXT_LABEL.get(str(obj.get("label", "")).strip().lower())
         if label is None:
             continue
-        crit = obj.get("criteria_scores")
+        crit = obj.get("criteria_scores", obj.get("criteria"))  # "criteria": Yes/No rubrics
         crit = crit if isinstance(crit, dict) else None
-        total = obj.get("total")
+        total = obj.get("total", obj.get("yes_count"))
         total = total if isinstance(total, int) and not isinstance(total, bool) else None
         return label, str(obj.get("explanation", "")).strip(), crit, total
     return None, "", None, None
@@ -152,10 +158,14 @@ def rule_label(crit: dict | None) -> tuple[int | None, int | None]:
 
 
 def criteria_sum(crit: dict | None) -> int | None:
-    """Sum of the model's integer criterion scores (the Kimi rubrics differ per fold, so no range check)."""
+    """Sum of the model's integer criterion scores (the Kimi rubrics differ per fold, so no range check).
+    Yes/No rubrics: the number of "Yes" (None if any answer is not Yes or No)."""
     if not isinstance(crit, dict) or not crit:
         return None
     vals = list(crit.values())
+    if all(isinstance(v, str) for v in vals):
+        yn = [v.strip().lower() for v in vals]
+        return sum(v == "yes" for v in yn) if all(v in ("yes", "no") for v in yn) else None
     if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in vals):
         return None
     return sum(vals)

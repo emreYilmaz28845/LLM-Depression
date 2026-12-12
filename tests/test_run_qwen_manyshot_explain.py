@@ -1031,3 +1031,29 @@ def test_phq8_items_on_turkish_zero_shot_all_participants(tmp_path, monkeypatch)
     assert m["auroc_phq8_total"] == 1.0 and m["spearman_phq8_total_vs_score"] == 1.0 and m["n_spearman"] == 4
     info = json.loads((out / "run_info.json").read_text())
     assert info["prompt_version"] == "zeroshot_phq8_yesno_turkish" and info["system_prompt"].startswith(yn.TURKISH_HEAD)
+
+
+def test_kimi_yesno_rubric_parsing_and_pinning(tmp_path, monkeypatch):
+    """2026-12-12: Kimi Yes/No rubrics; criteria are "Yes"/"No", the secondary score is the Yes count."""
+    import hashlib
+
+    from experiments.manyshot_qwen_explain import prompt_rubric as pr
+
+    text = "# Yes/No rubric\nC1? ...\nDepressed if Yes >= 2.\n"
+    (tmp_path / "traindev_yesno.md").write_text(text)
+    monkeypatch.setattr(pr, "KIMI_DIR", tmp_path)
+    with pytest.raises(ValueError, match="not pinned"):
+        pr.system_prompt("daic", "rubric_kimi_yesno")
+    monkeypatch.setattr(pr, "KIMI_YESNO_RUBRICS", {"traindev": hashlib.sha256(text.encode()).hexdigest()})
+    assert pr.system_prompt("daic", "rubric_kimi_yesno").endswith(text.strip())
+    monkeypatch.setattr(pr, "KIMI_YESNO_RUBRICS", {"traindev": "0" * 64})
+    with pytest.raises(ValueError, match="sha256"):
+        pr.system_prompt("daic", "rubric_kimi_yesno")
+    ans = json.dumps({"criteria": {"a": "Yes", "b": "No", "c": "yes"}, "yes_count": 2, "label": "Depressed",
+                      "explanation": "e"})
+    label, expl, crit, total = pr.parse_answer(ans)
+    assert label == 1 and total == 2 and pr.criteria_sum(crit) == 2
+    assert pr.criteria_sum({"a": "Yes", "b": "maybe"}) is None and pr.criteria_sum({"a": 2, "b": 1}) == 3
+    assert mod.build_tasks("turkish", _subjects(3), 0, "rubric_v1")  # unchanged
+    with pytest.raises(ValueError, match="folds"):
+        mod.build_tasks("turkish", _subjects(3), 0, "rubric_kimi_yesno")

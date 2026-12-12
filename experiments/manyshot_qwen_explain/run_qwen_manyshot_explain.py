@@ -71,11 +71,13 @@ from experiments.manyshot_qwen_explain import ozy183, prompt_phq8_yesno, prompt_
 # rubric_kimi = Kimi K3.1 Pro rubric of the target's CV fold + one transcript, no examples (DAIC 5-fold CV only).
 # v3_reject (C1, Cenk Hoca 2026-12-10) = v3_advisor with a third answer label "Can't tell"; binary example labels.
 PROMPTS = ("v3_advisor", "zeroshot_phq8", "rubric_v1", "v3_fourclass", "v3_exclude", "rubric_v2_fourclass",
-           "rubric_v2_exclude", "rubric_kimi", "v3_reject", "v3_reject_lf", "zeroshot_phq8_yesno")
+           "rubric_v2_exclude", "rubric_kimi", "v3_reject", "v3_reject_lf", "zeroshot_phq8_yesno",
+           "rubric_kimi_yesno")
 # zeroshot_phq8_yesno (Cenk Hoca 2026-12-10) = zeroshot_phq8 with Yes/No items instead of 0-3 (prompt_phq8_yesno.py).
 PHQ8_PROMPTS = ("zeroshot_phq8", "zeroshot_phq8_yesno")
 REJECT_PROMPTS = ("v3_reject", "v3_reject_lf")  # _lf: label before explanation + cost of a wrong label
-RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude", "rubric_kimi")
+RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude", "rubric_kimi", "rubric_kimi_yesno")
+KIMI_PROMPTS = ("rubric_kimi", "rubric_kimi_yesno")
 MANYSHOT_VARIANT = {"v3_fourclass": "fourclass", "v3_exclude": "exclude"}
 FOURCLASS_PROMPTS = ("v3_fourclass", "rubric_v2_fourclass")
 
@@ -264,9 +266,9 @@ def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt:
         targets = sorted((s for s in subjects.values() if s["split"] in splits), key=lambda s: int(s["subject_id"]))
         return [{"target": t, "shots": []} for t in targets]
     if prompt in RUBRIC_PROMPTS:
-        if prompt == "rubric_kimi" and dataset != "daic":
+        if prompt in KIMI_PROMPTS and dataset != "daic":
             raise ValueError("rubric_kimi on Turkish needs --protocol folds (one rubric per CV fold).")
-        if prompt not in ("rubric_v1", "rubric_kimi") and dataset != "daic":
+        if prompt not in ("rubric_v1",) + KIMI_PROMPTS and dataset != "daic":
             raise ValueError("OZY-183 rubrics are DAIC only.")
         if dataset == "daic":
             splits = (DAIC_EVAL_SPLIT,) if targets_split == "test" else DAIC_SHOT_SPLITS
@@ -708,8 +710,8 @@ def main(argv=None, generator_factory=None) -> None:
         else:
             ozy183.attach_phq(subjects, args.phq_dir)
     if folds_protocol:
-        allowed = (("v3_advisor", "v3_fourclass", "rubric_kimi") + REJECT_PROMPTS if args.dataset == "daic"
-                   else ("v3_advisor", "v3_fourclass", "rubric_kimi") + REJECT_PROMPTS if args.dataset == "turkish"
+        allowed = (("v3_advisor", "v3_fourclass") + KIMI_PROMPTS + REJECT_PROMPTS if args.dataset == "daic"
+                   else ("v3_advisor", "v3_fourclass") + KIMI_PROMPTS + REJECT_PROMPTS if args.dataset == "turkish"
                    else ("v3_advisor",))
         if args.prompt not in allowed or args.targets != "test":
             raise SystemExit("--protocol folds: v3_advisor (all datasets), v3_fourclass (DAIC CV, Turkish), "
@@ -721,7 +723,7 @@ def main(argv=None, generator_factory=None) -> None:
         if folds_sha != ref_folds and not args.allow_other_manifest:
             raise SystemExit(f"Fold file sha256 {folds_sha[:12]} is not the reference ({ref_folds[:12]}).")
         tasks = build_fold_tasks(subjects, load_folds(args.folds_csv, args.dataset, subjects), args.shot_seed,
-                                 0 if args.prompt == "rubric_kimi" else args.n_shots)
+                                 0 if args.prompt in KIMI_PROMPTS else args.n_shots)
     else:
         tasks = build_tasks(args.dataset, subjects, args.shot_seed, args.prompt, args.targets, args.n_shots)
     fold_name = ("DAIC 5-fold CV over all 189 (daic_cv5_seed100_folds.csv)" if args.dataset == "daic"
@@ -762,10 +764,11 @@ def main(argv=None, generator_factory=None) -> None:
         planned = plan(args.dataset, tasks, renderer, args.prompt)
         prompt_tokens = [len(p["prefix_ids"]) + len(p["suffix_ids"]) for p in planned]
         info = {
-            "experiment": (("Qwen3.8-27B with the Kimi K3.1 rubric of the target's CV fold (no examples)"
+            "experiment": ("" if args.prompt != "rubric_kimi_yesno" else "Yes/No rubric: ") + (
+                           ("Qwen3.8-27B with the Kimi K3.1 rubric of the target's CV fold (no examples)"
                             if folds_protocol else
                             "Qwen3.8-27B with the Kimi K3.1 rubric from DAIC train+dev (no examples)")
-                           if args.prompt == "rubric_kimi" else
+                           if args.prompt in KIMI_PROMPTS else
                            "Qwen3.8-27B with the Opus rubric (no examples)" if rubric else
                            "Qwen3.8-27B many-shot with generated explanation (advisor prompt)"),
             "dataset": args.dataset,
@@ -779,7 +782,7 @@ def main(argv=None, generator_factory=None) -> None:
                            "transcript, no examples") if folds_protocol else
                           f"Kimi K3.1 rubric written from the 142 DAIC train+dev zero-shot explanations + one "
                           f"transcript, no examples; official {args.targets} subjects")
-                         if args.prompt == "rubric_kimi" else
+                         if args.prompt in KIMI_PROMPTS else
                          f"{args.prompt} (Opus rubric from DAIC train+dev) + one transcript, no examples; "
                          + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
                          if rubric else
@@ -820,6 +823,7 @@ def main(argv=None, generator_factory=None) -> None:
         }
         if rubric:
             info["rubric_sha256"] = (prompt_rubric.KIMI_RUBRICS if args.prompt == "rubric_kimi"
+                                     else prompt_rubric.KIMI_YESNO_RUBRICS if args.prompt == "rubric_kimi_yesno"
                                      else prompt_rubric.RUBRICS[args.prompt][1])
         if args.prompt in MANYSHOT_VARIANT or args.prompt in ("rubric_v2_fourclass", "rubric_v2_exclude"):
             info["ozy183"] = {"band_not_confident": list(ozy183.BANDS.get(args.dataset, ozy183.BAND)),
