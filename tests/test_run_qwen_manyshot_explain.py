@@ -993,3 +993,41 @@ def test_yesno_end_to_end(tmp_path, monkeypatch):
     assert info["prompt_version"] == "zeroshot_phq8_yesno" and info["system_prompt"] == yn.SYSTEM_PROMPT_YESNO
     m = json.loads((out / "metrics.json").read_text())
     assert m["n_phq8_total_missing"] == 0 and "auroc_phq8_total" in m
+
+
+def test_phq8_items_on_turkish_zero_shot_all_participants(tmp_path, monkeypatch):
+    """2026-12-12: the eight PHQ-8 items (0-3 and Yes/No) on Turkish; only the head changes, DAIC text unchanged."""
+    import transformers
+
+    from experiments.manyshot_claude import run_claude_manyshot as claude
+    from experiments.manyshot_qwen_explain import prompt_phq8_yesno as yn
+
+    assert yn.phq8_system_prompt("daic", False) == claude.SYSTEM_PROMPT_ZEROSHOT_V4
+    assert yn.phq8_system_prompt("daic", True) == yn.SYSTEM_PROMPT_YESNO
+    for yesno in (False, True):
+        tr = yn.phq8_system_prompt("turkish", yesno)
+        assert tr.startswith(yn.TURKISH_HEAD) and "BDI >= 17" in tr and "DAIC" not in tr
+        assert tr[len(yn.TURKISH_HEAD):] == yn.phq8_system_prompt("daic", yesno)[len(claude._ZS_HEAD):]
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    scores = {"t0": 5.0, "t1": 15.0, "t2": 17.0, "t3": 30.0}
+    manifest = tmp_path / "m.jsonl"
+    with manifest.open("w") as f:
+        for sid, score in scores.items():
+            for cond in ("pos_only_t17", "negative_only_t17"):
+                f.write(json.dumps({"dataset": "turkish", "subject_id": sid, "dataset_variant": cond,
+                                    "sample_id": f"{sid}_{cond}_1", "chunk_id": "1", "question_id": "",
+                                    "audio_path": f"/a/{sid}/{cond}/1.wav", "transcript": f"words of {sid}",
+                                    "label": int(score >= 17), "score": score}) + "\n")
+    n_yes = {"t0": 0, "t1": 2, "t2": 5, "t3": 7}
+    FakeGenerator.answers = {s: json.dumps({"items": ["Yes"] * k + ["No"] * (8 - k), "explanation": "e"})
+                             for s, k in n_yes.items()}
+    out = tmp_path / "tryn"
+    mod.main(["--dataset", "turkish", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--out-dir", str(out), "--prompt", "zeroshot_phq8_yesno"],
+             generator_factory=FakeGenerator)
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert sorted(by) == sorted(scores) and by["t2"]["pred"] == 1 and by["t1"]["pred"] == 0
+    m = json.loads((out / "metrics.json").read_text())
+    assert m["auroc_phq8_total"] == 1.0 and m["spearman_phq8_total_vs_score"] == 1.0 and m["n_spearman"] == 4
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "zeroshot_phq8_yesno_turkish" and info["system_prompt"].startswith(yn.TURKISH_HEAD)

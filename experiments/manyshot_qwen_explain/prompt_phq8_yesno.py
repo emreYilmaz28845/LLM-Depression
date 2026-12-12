@@ -12,6 +12,7 @@ import json
 import re
 
 from experiments.manyshot_claude import run_claude_manyshot as claude_prompts
+from experiments.manyshot_qwen_explain.prompt_v3 import DATASET_CONTEXT
 
 YES_THRESHOLD = 5
 SYSTEM_PROMPT_YESNO = claude_prompts._ZS_HEAD + (
@@ -38,3 +39,21 @@ def parse_yesno_answer(text: str) -> tuple[int | None, str, list[int] | None]:
             if None not in vals:
                 return int(sum(vals) >= YES_THRESHOLD), str(obj.get("explanation", "")).strip(), vals
     return None, "", None
+
+
+# Turkish (2026-12-12, user: the BDI-II has many items, so try the 8 PHQ-8 items on Turkish too). Same item text and
+# answer format; only the head says what the Turkish transcripts and labels are (BDI-II >= 17). The label rules stay
+# the PHQ-8 ones (sum >= 10 / Yes count >= 5), fixed before any run; the main Turkish view is threshold-free
+# (AUROC of the item total against the BDI label, Spearman with the BDI-II score).
+TURKISH_HEAD = ("You are assisting a research study on depression screening from interview transcripts. "
+                + DATASET_CONTEXT["turkish"] + "\n\n")
+
+
+def phq8_system_prompt(dataset: str, yesno: bool) -> str:
+    daic = SYSTEM_PROMPT_YESNO if yesno else claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4
+    if dataset == "daic":
+        return daic
+    if dataset == "turkish":
+        assert daic.startswith(claude_prompts._ZS_HEAD)
+        return TURKISH_HEAD + daic[len(claude_prompts._ZS_HEAD):]
+    raise ValueError("PHQ-8 item prompts: DAIC or Turkish only.")

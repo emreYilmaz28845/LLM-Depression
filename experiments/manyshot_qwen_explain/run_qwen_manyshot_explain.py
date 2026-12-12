@@ -256,8 +256,10 @@ def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt:
                 targets_split: str = "test", n_shots: int | None = None) -> list[dict]:
     """One task per target: its shots (fixed global order) and nothing of the target among them."""
     if prompt in PHQ8_PROMPTS:
+        if dataset == "turkish":  # zero-shot, so every participant is a target
+            return [{"target": t, "shots": []} for t in sorted(subjects.values(), key=lambda s: s["subject_id"])]
         if dataset != "daic":
-            raise ValueError("zeroshot_phq8 / zeroshot_phq8_yesno are DAIC only (PHQ-8).")
+            raise ValueError("zeroshot_phq8 / zeroshot_phq8_yesno are DAIC or Turkish only (PHQ-8).")
         splits = (DAIC_EVAL_SPLIT,) if targets_split == "test" else DAIC_SHOT_SPLITS
         targets = sorted((s for s in subjects.values() if s["split"] in splits), key=lambda s: int(s["subject_id"]))
         return [{"target": t, "shots": []} for t in targets]
@@ -340,8 +342,7 @@ class Renderer:
 
 def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[str, str]:
     if prompt in PHQ8_PROMPTS:
-        return (prompt_phq8_yesno.SYSTEM_PROMPT_YESNO if prompt == "zeroshot_phq8_yesno"
-                else claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4,
+        return (prompt_phq8_yesno.phq8_system_prompt(dataset, prompt == "zeroshot_phq8_yesno"),
                 claude_prompts.target_block(task["target"], zero_shot=True))
     if prompt in RUBRIC_PROMPTS:
         return (prompt_rubric.system_prompt(dataset, prompt, task.get("fold")),
@@ -491,6 +492,28 @@ def label_candidates(tok, answer_text: str, texts: tuple[str, ...] | None = None
 
 def _f1(tp: int, fp: int, fn: int) -> float:
     return 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else 0.0
+
+
+def _ranks(v) -> list[float]:
+    order = sorted(range(len(v)), key=lambda i: v[i])
+    r = [0.0] * len(v)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and v[order[j + 1]] == v[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            r[order[k]] = (i + j) / 2 + 1
+        i = j + 1
+    return r
+
+
+def _spearman(a, b) -> float:
+    ra, rb = _ranks(list(a)), _ranks(list(b))
+    ma, mb = sum(ra) / len(ra), sum(rb) / len(rb)
+    cov = sum((x - ma) * (y - mb) for x, y in zip(ra, rb))
+    va, vb = sum((x - ma) ** 2 for x in ra), sum((y - mb) ** 2 for y in rb)
+    return cov / (va * vb) ** 0.5 if va and vb else float("nan")
 
 
 def _auroc(y: list[int], s: list[float]) -> float:
@@ -710,8 +733,7 @@ def main(argv=None, generator_factory=None) -> None:
     fourclass = args.prompt in FOURCLASS_PROMPTS
     reject = args.prompt in REJECT_PROMPTS
     sys_text = (system_prompt_reject(args.dataset, 0 if zs_v3 else 1, args.prompt == "v3_reject_lf") if reject else
-                prompt_phq8_yesno.SYSTEM_PROMPT_YESNO if yesno else
-                claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else
+                prompt_phq8_yesno.phq8_system_prompt(args.dataset, yesno) if zs_phq8 else
                 prompt_rubric.system_prompt(args.dataset, args.prompt, tasks[0].get("fold")) if rubric else
                 system_prompt_zeroshot(args.dataset) if zs_v3 else
                 system_prompt(args.dataset, MANYSHOT_VARIANT.get(args.prompt)))
@@ -748,8 +770,10 @@ def main(argv=None, generator_factory=None) -> None:
                            "Qwen3.8-27B many-shot with generated explanation (advisor prompt)"),
             "dataset": args.dataset,
             "protocol": (f"zero-shot PHQ-8 items Yes/No (label = Yes count >= {prompt_phq8_yesno.YES_THRESHOLD}), "
-                         f"official {args.targets} subjects" if yesno else
-                         f"zero-shot PHQ-8 item scores (label = sum >= 10), official {args.targets} subjects"
+                         + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
+                         if yesno else
+                         "zero-shot PHQ-8 item scores (label = sum >= 10), "
+                         + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
                          if zs_phq8 else
                          ((f"{fold_name}: Kimi K3.1 rubric written from the other folds' zero-shot explanations + one "
                            "transcript, no examples") if folds_protocol else
@@ -768,7 +792,8 @@ def main(argv=None, generator_factory=None) -> None:
                          else ("LOPO: each participant classified after the other 119" if args.n_shots is None
                                else f"LOPO: each participant classified after the first {args.n_shots} of the other "
                                     "119 (fixed order, target removed)")),
-            "prompt_version": ("zeroshot_phq8_yesno" if yesno else "claude_zeroshot_v4" if zs_phq8 else args.prompt if rubric
+            "prompt_version": ((("zeroshot_phq8_yesno" if yesno else "claude_zeroshot_v4")
+                                if args.dataset == "daic" else args.prompt + "_turkish") if zs_phq8 else args.prompt if rubric
                                else (args.prompt + "_zeroshot" if zs_v3 else args.prompt) if reject
                                else f"{PROMPT_VERSION}_zeroshot" if zs_v3
                                else PROMPT_VERSION if args.prompt == "v3_advisor" else args.prompt),
@@ -942,6 +967,12 @@ def main(argv=None, generator_factory=None) -> None:
             m["n_phq8_total_missing"] = sum(x is None for x in tot)
             if all(x is not None for x in tot) and len({r["label"] for r in records}) == 2:
                 m["auroc_phq8_total"] = round(_auroc([r["label"] for r in records], tot), 4)
+            pairs = [(r["phq8_total"], r.get("score") if r.get("score") is not None else r.get("phq8"))
+                     for r in records if r.get("phq8_total") is not None]
+            pairs = [p for p in pairs if p[1] is not None]
+            if len(pairs) > 2:  # questionnaire score: BDI-II (Turkish) or PHQ-8 (DAIC, when attached)
+                m["spearman_phq8_total_vs_score"] = round(_spearman(*zip(*pairs)), 4)
+                m["n_spearman"] = len(pairs)
         if args.prompt == "rubric_v1":
             m["rubric_rule_secondary"] = rubric_rule_metrics(records)
         elif rubric:
