@@ -453,7 +453,9 @@ class QwenGenerator:
         scores = []
         for k, cand in enumerate(candidates):
             c = cache if k == len(candidates) - 1 else self.copy(cache)
-            _, hc = self.run(cand, c)
+            # Do not bind the returned cache: a live reference keeps this copy alive while the next candidate's
+            # copy is made (one extra 250k-token cache at 3 candidates -> OOM on 2x H100).
+            hc = self.run(cand, c)[1]
             states = self.torch.cat([last, hc[:-1]], 0)
             lp = self.logprobs(states)
             idx = self.torch.tensor(cand, dtype=self.torch.long, device=lp.device)
