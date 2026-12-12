@@ -180,15 +180,28 @@ REJECT_FORMAT = (
 )
 
 
-def system_prompt_reject(dataset: str, n_shots: int) -> str:
-    """v3_advisor (n_shots > 0) or its zero-shot twin (n_shots == 0) with the reject label added."""
+# v3_reject_lf (2026-12-12): v3_reject gave 0/47 "Can't tell" at 0 and 142 shots; the hedging stayed inside the
+# explanation and the label followed it. Here the label comes BEFORE the explanation and the prompt states the cost
+# of a wrong label. Still no cut-off or band hint: "Can't tell" means too little evidence, not a borderline score.
+REJECT_COST = 'A wrong label is worse than answering "Can\'t tell".'
+REJECT_FORMAT_LF = (
+    "Answer with exactly one JSON object and nothing else, with the label first:\n"
+    f'{{"label": "Depressed" or "Non-depressed" or "{REJECT_TEXT}", "explanation": "<3-6 sentences>"}}\n'
+    + REJECT_RULE + " " + REJECT_COST
+)
+
+
+def system_prompt_reject(dataset: str, n_shots: int, label_first: bool = False) -> str:
+    """v3_advisor (n_shots > 0) or its zero-shot twin (n_shots == 0) with the reject label added.
+    ``label_first``: v3_reject_lf answer format (label before explanation, cost of a wrong label stated)."""
+    fmt = REJECT_FORMAT_LF if label_first else REJECT_FORMAT
     if n_shots == 0:
         return (
             "You are assisting a research study on depression screening from interview transcripts. "
             + DATASET_CONTEXT[dataset] + "\n\n"
             "Classify the participant whose transcript follows.\n\n"
             "Explain your answer.\n\n"
-            + REJECT_FORMAT
+            + fmt
         )
     return (
         "You are assisting a research study on depression screening from interview transcripts. "
@@ -196,13 +209,13 @@ def system_prompt_reject(dataset: str, n_shots: int) -> str:
         "You will first see numbered labelled examples: transcripts of other participants of this "
         "study, each followed by that participant's true label. Then classify the final participant.\n\n"
         + ADVISOR_SENTENCE + "\n\n"
-        + REJECT_FORMAT + "\n"
+        + fmt + "\n"
         "You may refer to the labelled examples by their number."
     )
 
 
-def system_with_shots_reject(dataset: str, shots: list[dict]) -> str:
-    sys_text = system_prompt_reject(dataset, len(shots))
+def system_with_shots_reject(dataset: str, shots: list[dict], label_first: bool = False) -> str:
+    sys_text = system_prompt_reject(dataset, len(shots), label_first)
     return sys_text + "\n\n" + shot_block(shots) if shots else sys_text
 
 

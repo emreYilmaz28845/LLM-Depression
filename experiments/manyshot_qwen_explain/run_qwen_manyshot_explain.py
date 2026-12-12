@@ -71,7 +71,8 @@ from experiments.manyshot_qwen_explain import ozy183, prompt_rubric  # noqa: E40
 # rubric_kimi = Kimi K3.1 Pro rubric of the target's CV fold + one transcript, no examples (DAIC 5-fold CV only).
 # v3_reject (C1, Cenk Hoca 2026-12-10) = v3_advisor with a third answer label "Can't tell"; binary example labels.
 PROMPTS = ("v3_advisor", "zeroshot_phq8", "rubric_v1", "v3_fourclass", "v3_exclude", "rubric_v2_fourclass",
-           "rubric_v2_exclude", "rubric_kimi", "v3_reject")
+           "rubric_v2_exclude", "rubric_kimi", "v3_reject", "v3_reject_lf")
+REJECT_PROMPTS = ("v3_reject", "v3_reject_lf")  # _lf: label before explanation + cost of a wrong label
 RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude", "rubric_kimi")
 MANYSHOT_VARIANT = {"v3_fourclass": "fourclass", "v3_exclude": "exclude"}
 FOURCLASS_PROMPTS = ("v3_fourclass", "rubric_v2_fourclass")
@@ -342,8 +343,8 @@ def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[
     if prompt in RUBRIC_PROMPTS:
         return (prompt_rubric.system_prompt(dataset, prompt, task.get("fold")),
                 prompt_rubric.target_block(task["target"]))
-    if prompt == "v3_reject":
-        return (system_with_shots_reject(dataset, task["shots"]),
+    if prompt in REJECT_PROMPTS:
+        return (system_with_shots_reject(dataset, task["shots"], prompt == "v3_reject_lf"),
                 target_block(task["target"], zero_shot=not task["shots"]))
     return (system_with_shots(dataset, task["shots"], MANYSHOT_VARIANT.get(prompt)),
             target_block(task["target"], zero_shot=not task["shots"]))
@@ -663,12 +664,12 @@ def main(argv=None, generator_factory=None) -> None:
     subjects = load_subjects(args.dataset, args.manifest)
     fourclass_cv_cap = (args.prompt == "v3_fourclass" and args.protocol == "folds" and args.dataset == "daic"
                         and args.n_shots is not None and args.n_shots > 0)
-    if args.n_shots is not None and args.prompt not in ("v3_advisor", "v3_reject") and not fourclass_cv_cap:
+    if args.n_shots is not None and args.prompt not in ("v3_advisor",) + REJECT_PROMPTS and not fourclass_cv_cap:
         raise SystemExit("--n-shots needs --prompt v3_advisor or v3_reject (or v3_fourclass with N>0 for DAIC CV).")
     folds_protocol = args.protocol == "folds"
     if args.dataset in HARMONIZED_NAME and not folds_protocol:
         raise SystemExit(f"--dataset {args.dataset} needs --protocol folds.")
-    if args.prompt == "v3_reject":  # scores only for the band analysis; never shown in the prompt
+    if args.prompt in REJECT_PROMPTS:  # scores only for the band analysis; never shown in the prompt
         if args.dataset == "turkish":
             ozy183.attach_bdi(subjects)
         elif args.dataset == "daic":
@@ -681,8 +682,8 @@ def main(argv=None, generator_factory=None) -> None:
         else:
             ozy183.attach_phq(subjects, args.phq_dir)
     if folds_protocol:
-        allowed = (("v3_advisor", "v3_fourclass", "rubric_kimi", "v3_reject") if args.dataset == "daic"
-                   else ("v3_advisor", "v3_fourclass", "rubric_kimi", "v3_reject") if args.dataset == "turkish"
+        allowed = (("v3_advisor", "v3_fourclass", "rubric_kimi") + REJECT_PROMPTS if args.dataset == "daic"
+                   else ("v3_advisor", "v3_fourclass", "rubric_kimi") + REJECT_PROMPTS if args.dataset == "turkish"
                    else ("v3_advisor",))
         if args.prompt not in allowed or args.targets != "test":
             raise SystemExit("--protocol folds: v3_advisor (all datasets), v3_fourclass (DAIC CV, Turkish), "
@@ -703,8 +704,8 @@ def main(argv=None, generator_factory=None) -> None:
     zs_v3 = args.n_shots == 0
     rubric = args.prompt in RUBRIC_PROMPTS
     fourclass = args.prompt in FOURCLASS_PROMPTS
-    reject = args.prompt == "v3_reject"
-    sys_text = (system_prompt_reject(args.dataset, 0 if zs_v3 else 1) if reject else
+    reject = args.prompt in REJECT_PROMPTS
+    sys_text = (system_prompt_reject(args.dataset, 0 if zs_v3 else 1, args.prompt == "v3_reject_lf") if reject else
                 claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else
                 prompt_rubric.system_prompt(args.dataset, args.prompt, tasks[0].get("fold")) if rubric else
                 system_prompt_zeroshot(args.dataset) if zs_v3 else
@@ -761,7 +762,7 @@ def main(argv=None, generator_factory=None) -> None:
                                else f"LOPO: each participant classified after the first {args.n_shots} of the other "
                                     "119 (fixed order, target removed)")),
             "prompt_version": ("claude_zeroshot_v4" if zs_phq8 else args.prompt if rubric
-                               else ("v3_reject_zeroshot" if zs_v3 else "v3_reject") if reject
+                               else (args.prompt + "_zeroshot" if zs_v3 else args.prompt) if reject
                                else f"{PROMPT_VERSION}_zeroshot" if zs_v3
                                else PROMPT_VERSION if args.prompt == "v3_advisor" else args.prompt),
             "system_prompt": sys_text, "n_shots_arg": args.n_shots,

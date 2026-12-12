@@ -911,3 +911,38 @@ def test_reject_end_to_end_metrics_and_summed_logprob(tmp_path, monkeypatch):
              generator_factory=RejectGenerator)
     info = json.loads((out0 / "run_info.json").read_text())
     assert info["prompt_version"] == "v3_reject_zeroshot" and "LABELLED EXAMPLES" not in info["system_prompt"]
+
+
+def test_reject_label_first_prompt_differs_only_in_format_and_cost():
+    shots = [{"label": 1, "text": "a"}, {"label": 0, "text": "b"}]
+    lf, base = pv.system_with_shots_reject("daic", shots, True), pv.system_with_shots_reject("daic", shots)
+    assert lf.replace(pv.REJECT_FORMAT_LF, "X") == base.replace(pv.REJECT_FORMAT, "X")
+    assert pv.REJECT_COST in lf and '{"label": ' in lf and "with the label first" in lf
+    assert pv.system_with_shots_reject("daic", [], True).endswith(pv.REJECT_COST)
+    for t in (pv.REJECT_RULE, pv.REJECT_COST):
+        assert not any(w in t for w in ("8", "12", "cut-off", "borderline", "PHQ"))
+    assert pv.parse_answer_reject('{"label": "Can\'t tell", "explanation": "x"}') == (None, "x", True)
+
+
+def test_reject_label_first_end_to_end_scores_at_the_label(tmp_path, monkeypatch):
+    import transformers
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest, phq = tmp_path / "m.jsonl", tmp_path / "phq"
+    _write_daic_manifest(manifest)
+    _write_phq_dir(phq, PHQ)
+    RejectGenerator.answers = {
+        "302": '{"label": "Depressed", "explanation": "e"}',
+        "305": '{"label": "Can\'t tell", "explanation": "e"}',
+        "308": '{"label": "Non-depressed", "explanation": "e"}',
+        "311": '{"label": "Non-depressed", "explanation": "e"}',
+    }
+    out = tmp_path / "lf"
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--allow-other-manifest",
+              "--phq-dir", str(phq), "--out-dir", str(out), "--prompt", "v3_reject_lf", "--n-shots", "0"],
+             generator_factory=RejectGenerator)
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert by["305"]["abstained"] and by["302"]["label_logprob_sum"]["Can't tell"] == -2.0
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "v3_reject_lf_zeroshot" and pv.REJECT_COST in info["system_prompt"]
+    assert json.loads((out / "metrics.json").read_text())["reject"]["n_abstained"] == 1
