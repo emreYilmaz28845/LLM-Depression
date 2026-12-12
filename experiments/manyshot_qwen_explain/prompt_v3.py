@@ -221,10 +221,11 @@ def system_with_shots_reject(dataset: str, shots: list[dict], label_first: bool 
 
 def parse_answer_reject(text: str) -> tuple[int | None, str, bool]:
     """(label, explanation, abstained) from the last JSON object with a valid label; label None if abstained or
-    INVALID (abstained=False then)."""
+    INVALID (abstained=False then). A trailing comma before the closing brace is tolerated: with the label first
+    (v3_reject_lf) Qwen sometimes writes '"explanation": "...",\n}' (5/47 at 142 shots)."""
     for m in reversed(list(re.finditer(r"\{.*?\}", text, flags=re.S))):
         try:
-            obj = json.loads(m.group(0))
+            obj = json.loads(re.sub(r",\s*\}$", "}", m.group(0)))
         except json.JSONDecodeError:
             continue
         if not isinstance(obj, dict):

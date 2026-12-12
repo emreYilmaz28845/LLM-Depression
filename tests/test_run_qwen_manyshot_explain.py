@@ -946,3 +946,8 @@ def test_reject_label_first_end_to_end_scores_at_the_label(tmp_path, monkeypatch
     info = json.loads((out / "run_info.json").read_text())
     assert info["prompt_version"] == "v3_reject_lf_zeroshot" and pv.REJECT_COST in info["system_prompt"]
     assert json.loads((out / "metrics.json").read_text())["reject"]["n_abstained"] == 1
+
+
+def test_parse_answer_reject_tolerates_a_trailing_comma():
+    assert pv.parse_answer_reject('{\n"label": "Non-depressed",\n"explanation": "x",\n}') == (0, "x", False)
+    assert pv.parse_answer('{\n"explanation": "x",\n"label": "Non-depressed",\n}') == (None, "")  # binary unchanged
