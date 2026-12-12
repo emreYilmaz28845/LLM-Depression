@@ -164,3 +164,62 @@ def cited_examples(explanation: str) -> list[int]:
 
 
 LABEL_VALUE_START = re.compile(r'"label"\s*:\s*"')
+
+
+# --------------------------------------------------------------------------- reject option (C1)
+# Cenk Hoca, 2026-12-10: the model must be able to say "I don't know" (reject option). Same v3 prompt and the same
+# binary example labels (no PHQ band is shown, unlike v3_fourclass), only the answer adds a third label. The
+# instruction is neutral: it does not mention the cut-off, so a "Can't tell" near PHQ 8-12 is the model's own signal.
+REJECT_TEXT = "Can't tell"
+REJECT_RULE = (f'If the transcript does not give you enough evidence to choose between Depressed and Non-depressed, '
+               f'answer "{REJECT_TEXT}" instead of guessing.')
+REJECT_FORMAT = (
+    "Answer with exactly one JSON object and nothing else, with the explanation first:\n"
+    f'{{"explanation": "<3-6 sentences>", "label": "Depressed" or "Non-depressed" or "{REJECT_TEXT}"}}\n'
+    + REJECT_RULE
+)
+
+
+def system_prompt_reject(dataset: str, n_shots: int) -> str:
+    """v3_advisor (n_shots > 0) or its zero-shot twin (n_shots == 0) with the reject label added."""
+    if n_shots == 0:
+        return (
+            "You are assisting a research study on depression screening from interview transcripts. "
+            + DATASET_CONTEXT[dataset] + "\n\n"
+            "Classify the participant whose transcript follows.\n\n"
+            "Explain your answer.\n\n"
+            + REJECT_FORMAT
+        )
+    return (
+        "You are assisting a research study on depression screening from interview transcripts. "
+        + DATASET_CONTEXT[dataset] + "\n\n"
+        "You will first see numbered labelled examples: transcripts of other participants of this "
+        "study, each followed by that participant's true label. Then classify the final participant.\n\n"
+        + ADVISOR_SENTENCE + "\n\n"
+        + REJECT_FORMAT + "\n"
+        "You may refer to the labelled examples by their number."
+    )
+
+
+def system_with_shots_reject(dataset: str, shots: list[dict]) -> str:
+    sys_text = system_prompt_reject(dataset, len(shots))
+    return sys_text + "\n\n" + shot_block(shots) if shots else sys_text
+
+
+def parse_answer_reject(text: str) -> tuple[int | None, str, bool]:
+    """(label, explanation, abstained) from the last JSON object with a valid label; label None if abstained or
+    INVALID (abstained=False then)."""
+    for m in reversed(list(re.finditer(r"\{.*?\}", text, flags=re.S))):
+        try:
+            obj = json.loads(m.group(0))
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        raw = str(obj.get("label", "")).strip().lower().replace("’", "'")
+        if raw in (REJECT_TEXT.lower(), "cannot tell", "can not tell"):
+            return None, str(obj.get("explanation", "")).strip(), True
+        label = TEXT_LABEL.get(raw)
+        if label is not None:
+            return label, str(obj.get("explanation", "")).strip(), False
+    return None, "", False

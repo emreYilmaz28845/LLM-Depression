@@ -847,3 +847,67 @@ def test_main_rubric_kimi_daic_test_and_turkish_folds(tmp_path, monkeypatch):
         mod.main(tbase + ["--prompt", "rubric_kimi", "--out-dir", str(tmp_path / "bad")],
                  generator_factory=FakeGenerator)
     assert pr.TURKISH_NOTE in pr.system_prompt("turkish")  # the Opus rubric keeps its note
+
+
+# --------------------------------------------------------------------------- reject option (C1)
+
+
+def test_reject_prompt_keeps_v3_text_and_adds_only_the_third_label():
+    shots = [{"label": 1, "text": "a"}, {"label": 0, "text": "b"}]
+    rej, base = pv.system_with_shots_reject("daic", shots), pv.system_with_shots("daic", shots)
+    assert pv.REJECT_RULE in rej and '"Can\'t tell"' in rej
+    assert rej.replace(" or \"Can't tell\"", "").replace("\n" + pv.REJECT_RULE, "") == base
+    zs = pv.system_with_shots_reject("daic", [])
+    assert zs.replace(" or \"Can't tell\"", "").replace("\n" + pv.REJECT_RULE, "") == pv.system_prompt_zeroshot("daic")
+    assert "8" not in pv.REJECT_RULE and "cut-off" not in pv.REJECT_RULE  # neutral: no band hint
+
+
+def test_parse_answer_reject():
+    assert pv.parse_answer_reject('{"explanation": "x", "label": "Can\'t tell"}') == (None, "x", True)
+    assert pv.parse_answer_reject('{"explanation": "x", "label": "Can’t tell"}') == (None, "x", True)
+    assert pv.parse_answer_reject('{"explanation": "y", "label": "Non-depressed"}') == (0, "y", False)
+    assert pv.parse_answer_reject("no json") == (None, "", False)
+
+
+class RejectGenerator(FakeGenerator):
+    def candidate_scores(self, cache, context, candidates):
+        assert len(candidates) == 3
+        return [-1.0, -1.0, -0.2][:len(candidates)]
+
+
+def test_reject_end_to_end_metrics_and_summed_logprob(tmp_path, monkeypatch):
+    import transformers
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest, phq = tmp_path / "m.jsonl", tmp_path / "phq"
+    _write_daic_manifest(manifest)
+    _write_phq_dir(phq, PHQ)
+    RejectGenerator.answers = {
+        "302": '{"explanation": "e", "label": "Depressed"}',
+        "305": '{"explanation": "e", "label": "Can\'t tell"}',
+        "308": '{"explanation": "e", "label": "Non-depressed"}',
+        "311": '{"explanation": "e", "label": "Non-depressed"}',
+    }
+    out = tmp_path / "rej"
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--allow-other-manifest",
+              "--phq-dir", str(phq), "--out-dir", str(out), "--prompt", "v3_reject"], generator_factory=RejectGenerator)
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert by["305"]["abstained"] and by["305"]["pred"] is None and by["305"]["pred_text"] == "Can't tell"
+    # FakeTokenizer: one token per char -> sum = mean x len("Depressed")=9, len("Non-depressed")=13
+    assert by["302"]["label_logprob_sum"] == {"Depressed": -9.0, "Non-depressed": -13.0, "Can't tell": -2.0}
+    m = json.loads((out / "metrics.json").read_text())
+    r = m["reject"]
+    assert r["n_abstained"] == 1 and r["coverage"] == 0.75
+    assert r["decided"]["n_subjects"] == 3 and r["decided"]["confusion"] == {"tp": 1, "fn": 1, "fp": 0, "tn": 1}
+    # 305 (label 0) forced by summed log-prob: Depressed -9 > Non-depressed -13 -> 1 (wrong)
+    assert r["forced_full_coverage"]["confusion"] == {"tp": 1, "fn": 1, "fp": 1, "tn": 1}
+    assert r["band"] == {"range": [8, 12], "n_in_band": 0, "abstained_in_band": 0, "abstained_out_of_band": 1}
+    assert m["invalid"] == 1  # strict top-level: abstention counts as wrong
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "v3_reject" and pv.REJECT_RULE in info["system_prompt"]
+    out0 = tmp_path / "rej0"
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--allow-other-manifest",
+              "--phq-dir", str(phq), "--out-dir", str(out0), "--prompt", "v3_reject", "--n-shots", "0"],
+             generator_factory=RejectGenerator)
+    info = json.loads((out0 / "run_info.json").read_text())
+    assert info["prompt_version"] == "v3_reject_zeroshot" and "LABELLED EXAMPLES" not in info["system_prompt"]

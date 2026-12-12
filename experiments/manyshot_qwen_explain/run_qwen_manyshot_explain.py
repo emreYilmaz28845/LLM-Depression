@@ -55,8 +55,9 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from experiments.manyshot_claude import run_claude_manyshot as claude_prompts  # noqa: E402
 from experiments.manyshot_qwen_explain.prompt_v3 import (  # noqa: E402
-    LABEL_TEXT, LABEL_VALUE_START, PROMPT_VERSION, cited_examples, parse_answer, parse_confidence, system_prompt,
-    system_prompt_zeroshot, system_with_shots, target_block,
+    LABEL_TEXT, LABEL_VALUE_START, PROMPT_VERSION, REJECT_TEXT, cited_examples, parse_answer, parse_answer_reject,
+    parse_confidence, system_prompt, system_prompt_reject, system_prompt_zeroshot, system_with_shots,
+    system_with_shots_reject, target_block,
 )
 from experiments.manyshot_qwen_explain import ozy183, prompt_rubric  # noqa: E402
 
@@ -68,8 +69,9 @@ from experiments.manyshot_qwen_explain import ozy183, prompt_rubric  # noqa: E40
 # labels (answer adds "confidence") or with the not-confident examples removed; rubric_v2_fourclass / rubric_v2_exclude
 # = rubrics Opus wrote from the same two example variants.
 # rubric_kimi = Kimi K3.1 Pro rubric of the target's CV fold + one transcript, no examples (DAIC 5-fold CV only).
+# v3_reject (C1, Cenk Hoca 2026-12-10) = v3_advisor with a third answer label "Can't tell"; binary example labels.
 PROMPTS = ("v3_advisor", "zeroshot_phq8", "rubric_v1", "v3_fourclass", "v3_exclude", "rubric_v2_fourclass",
-           "rubric_v2_exclude", "rubric_kimi")
+           "rubric_v2_exclude", "rubric_kimi", "v3_reject")
 RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude", "rubric_kimi")
 MANYSHOT_VARIANT = {"v3_fourclass": "fourclass", "v3_exclude": "exclude"}
 FOURCLASS_PROMPTS = ("v3_fourclass", "rubric_v2_fourclass")
@@ -340,6 +342,9 @@ def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[
     if prompt in RUBRIC_PROMPTS:
         return (prompt_rubric.system_prompt(dataset, prompt, task.get("fold")),
                 prompt_rubric.target_block(task["target"]))
+    if prompt == "v3_reject":
+        return (system_with_shots_reject(dataset, task["shots"]),
+                target_block(task["target"], zero_shot=not task["shots"]))
     return (system_with_shots(dataset, task["shots"], MANYSHOT_VARIANT.get(prompt)),
             target_block(task["target"], zero_shot=not task["shots"]))
 
@@ -457,16 +462,18 @@ class QwenGenerator:
         return scores
 
 
-def label_candidates(tok, answer_text: str) -> tuple[str, list[list[int]]] | None:
-    """Answer text up to the label value, and each label's tokens after it (None if not found)."""
+def label_candidates(tok, answer_text: str, texts: tuple[str, ...] | None = None
+                     ) -> tuple[str, list[list[int]]] | None:
+    """Answer text up to the label value, and each label's tokens after it (None if not found).
+    ``texts``: candidate label strings (default: Depressed, Non-depressed)."""
     matches = list(LABEL_VALUE_START.finditer(answer_text))
     if not matches:
         return None
     before = answer_text[:matches[-1].end()]
     base = tok(before, add_special_tokens=False)["input_ids"]
     cands = []
-    for k in ANSWER_ORDER:
-        full = tok(before + LABEL_TEXT[k], add_special_tokens=False)["input_ids"]
+    for text in (texts or tuple(LABEL_TEXT[k] for k in ANSWER_ORDER)):
+        full = tok(before + text, add_special_tokens=False)["input_ids"]
         if full[:len(base)] != base or len(full) == len(base):
             return None
         cands.append(full[len(base):])
@@ -545,6 +552,33 @@ def confidence_metrics(records: list[dict]) -> dict:
         out[c] = {"n": len(rs), "correct": sum(r["pred"] == r["label"] for r in rs)}
         if rs and all("phq8" in r or "bdi" in r for r in rs):
             out[c]["in_band"] = sum(not ozy183.subject_confident(r) for r in rs)
+    return out
+
+
+def reject_metrics(records: list[dict], dataset: str) -> dict:
+    """C1 view. Top-level metrics count "Can't tell" as wrong (strict). Here: coverage, metrics on the decided
+    subjects, the forced decision (higher summed log-prob of Depressed vs Non-depressed) at full coverage, and how
+    many abstentions fall in the cut-off band (PHQ-8 8-12 / BDI-II 15-19)."""
+    abst = [r for r in records if r.get("abstained")]
+    decided = [r for r in records if not r.get("abstained")]
+    out: dict[str, Any] = {"n_abstained": len(abst), "coverage": round(len(decided) / len(records), 4)}
+    if decided and len({r["label"] for r in decided}) == 2:
+        out["decided"] = {k: v for k, v in metrics([{**r, "label_margin": None} for r in decided]).items()}
+    forced = []
+    for r in records:
+        s = r.get("label_logprob_sum") or {}
+        if r.get("abstained") and LABEL_TEXT[1] in s and LABEL_TEXT[0] in s:
+            forced.append({**r, "pred": int(s[LABEL_TEXT[1]] > s[LABEL_TEXT[0]]), "label_margin": None})
+        else:
+            forced.append({**r, "label_margin": None})
+    out["forced_full_coverage"] = metrics(forced)
+    if all("phq8" in r or "bdi" in r for r in records):
+        band = ozy183.BANDS.get(dataset, ozy183.BAND)
+        in_band = [r for r in records if not ozy183.subject_confident(r)]
+        out["band"] = {"range": list(band), "n_in_band": len(in_band),
+                       "abstained_in_band": sum(bool(r.get("abstained")) for r in in_band),
+                       "abstained_out_of_band": sum(bool(r.get("abstained")) for r in records
+                                                    if ozy183.subject_confident(r))}
     return out
 
 
@@ -627,11 +661,16 @@ def main(argv=None, generator_factory=None) -> None:
     subjects = load_subjects(args.dataset, args.manifest)
     fourclass_cv_cap = (args.prompt == "v3_fourclass" and args.protocol == "folds" and args.dataset == "daic"
                         and args.n_shots is not None and args.n_shots > 0)
-    if args.n_shots is not None and args.prompt != "v3_advisor" and not fourclass_cv_cap:
-        raise SystemExit("--n-shots needs --prompt v3_advisor (or v3_fourclass with N>0 for DAIC CV).")
+    if args.n_shots is not None and args.prompt not in ("v3_advisor", "v3_reject") and not fourclass_cv_cap:
+        raise SystemExit("--n-shots needs --prompt v3_advisor or v3_reject (or v3_fourclass with N>0 for DAIC CV).")
     folds_protocol = args.protocol == "folds"
     if args.dataset in HARMONIZED_NAME and not folds_protocol:
         raise SystemExit(f"--dataset {args.dataset} needs --protocol folds.")
+    if args.prompt == "v3_reject":  # scores only for the band analysis; never shown in the prompt
+        if args.dataset == "turkish":
+            ozy183.attach_bdi(subjects)
+        elif args.dataset == "daic":
+            ozy183.attach_phq(subjects, args.phq_dir)
     if args.prompt in MANYSHOT_VARIANT or args.prompt in ("rubric_v2_fourclass", "rubric_v2_exclude"):
         if args.dataset == "turkish":
             if args.prompt != "v3_fourclass":
@@ -640,11 +679,12 @@ def main(argv=None, generator_factory=None) -> None:
         else:
             ozy183.attach_phq(subjects, args.phq_dir)
     if folds_protocol:
-        allowed = (("v3_advisor", "v3_fourclass", "rubric_kimi") if args.dataset == "daic"
-                   else ("v3_advisor", "v3_fourclass", "rubric_kimi") if args.dataset == "turkish" else ("v3_advisor",))
+        allowed = (("v3_advisor", "v3_fourclass", "rubric_kimi", "v3_reject") if args.dataset == "daic"
+                   else ("v3_advisor", "v3_fourclass", "rubric_kimi", "v3_reject") if args.dataset == "turkish"
+                   else ("v3_advisor",))
         if args.prompt not in allowed or args.targets != "test":
-            raise SystemExit("--protocol folds: v3_advisor (all datasets), v3_fourclass (DAIC CV, Turkish) or "
-                             "rubric_kimi (DAIC CV, Turkish) only.")
+            raise SystemExit("--protocol folds: v3_advisor (all datasets), v3_fourclass (DAIC CV, Turkish), "
+                             "v3_reject (DAIC CV, Turkish) or rubric_kimi (DAIC CV, Turkish) only.")
         if not args.folds_csv:
             raise SystemExit("--protocol folds needs --folds-csv.")
         folds_sha = sha256_file(args.folds_csv)
@@ -661,7 +701,9 @@ def main(argv=None, generator_factory=None) -> None:
     zs_v3 = args.n_shots == 0
     rubric = args.prompt in RUBRIC_PROMPTS
     fourclass = args.prompt in FOURCLASS_PROMPTS
-    sys_text = (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else
+    reject = args.prompt == "v3_reject"
+    sys_text = (system_prompt_reject(args.dataset, 0 if zs_v3 else 1) if reject else
+                claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else
                 prompt_rubric.system_prompt(args.dataset, args.prompt, tasks[0].get("fold")) if rubric else
                 system_prompt_zeroshot(args.dataset) if zs_v3 else
                 system_prompt(args.dataset, MANYSHOT_VARIANT.get(args.prompt)))
@@ -717,6 +759,7 @@ def main(argv=None, generator_factory=None) -> None:
                                else f"LOPO: each participant classified after the first {args.n_shots} of the other "
                                     "119 (fixed order, target removed)")),
             "prompt_version": ("claude_zeroshot_v4" if zs_phq8 else args.prompt if rubric
+                               else ("v3_reject_zeroshot" if zs_v3 else "v3_reject") if reject
                                else f"{PROMPT_VERSION}_zeroshot" if zs_v3
                                else PROMPT_VERSION if args.prompt == "v3_advisor" else args.prompt),
             "system_prompt": sys_text, "n_shots_arg": args.n_shots,
@@ -794,15 +837,20 @@ def main(argv=None, generator_factory=None) -> None:
                 pred, explanation, items = claude_prompts.parse_items_answer(answer)
             elif rubric:
                 pred, explanation, crit, model_total = prompt_rubric.parse_answer(answer)
+            elif reject:
+                pred, explanation, abstained = parse_answer_reject(answer)
             else:
                 pred, explanation = parse_answer(answer)
-            margin, scores = None, None
-            if not args.no_label_scores and pred is not None and not zs_phq8:
-                lc = label_candidates(tok, answer)
+            margin, scores, sums = None, None, None
+            if not args.no_label_scores and (pred is not None or (reject and abstained)) and not zs_phq8:
+                texts = tuple(LABEL_TEXT[c] for c in ANSWER_ORDER) + ((REJECT_TEXT,) if reject else ())
+                lc = label_candidates(tok, answer, texts)
                 if lc is not None:
                     before_ids = tok(lc[0], add_special_tokens=False)["input_ids"]
                     sc = gen.candidate_scores(gen.copy(prefix_cache), p["suffix_ids"] + before_ids, lc[1])
-                    scores = {LABEL_TEXT[c]: s for c, s in zip(ANSWER_ORDER, sc)}
+                    scores = dict(zip(texts, sc))
+                    # summed sequence log-prob (mean x n_tokens): the mean margin is biased by label length
+                    sums = {t: s * len(c) for t, s, c in zip(texts, sc, lc[1])}
                     margin = sc[0] - sc[1]
             check = {}
             if k < args.check_determinism:
@@ -823,7 +871,7 @@ def main(argv=None, generator_factory=None) -> None:
             rec = {"subject_id": sid, "label": p["target"]["label"], "score": p["target"]["score"],
                    "pred": pred, "pred_text": LABEL_TEXT.get(pred, "INVALID"), "explanation": explanation,
                    "raw_answer": answer, "finished": finished, "n_generated_tokens": len(gen_ids),
-                   "label_logprob": scores, "label_margin": margin,
+                   "label_logprob": scores, "label_margin": margin, "label_logprob_sum": sums,
                    "cited_examples": [{"number": n, "subject_id": shot_ids[n - 1] if 0 < n <= len(shot_ids) else None,
                                        "label": (LABEL_TEXT[p["shots"][n - 1]["label"]]
                                                  if 0 < n <= len(shot_ids) else None)} for n in cites],
@@ -842,6 +890,10 @@ def main(argv=None, generator_factory=None) -> None:
                            criteria_sum=prompt_rubric.criteria_sum(crit))
             if fourclass:
                 rec["confidence"] = parse_confidence(answer)
+            if reject:
+                rec["abstained"] = abstained
+                if abstained:
+                    rec["pred_text"] = REJECT_TEXT
             if "phq8" in p["target"]:
                 rec["phq8"] = p["target"]["phq8"]
             if "bdi" in p["target"]:
@@ -883,6 +935,8 @@ def main(argv=None, generator_factory=None) -> None:
             m["n_criteria_sum_missing"] = sum(r.get("criteria_sum") is None for r in records)
         if fourclass:
             m["ozy183_confidence"] = confidence_metrics(records)
+        if reject:
+            m["reject"] = reject_metrics(records, args.dataset)
         if folds_protocol:
             m.update(fold_mean_metrics(records))
         (out / "metrics.json").write_text(json.dumps(m, indent=1))
