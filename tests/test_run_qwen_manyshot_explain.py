@@ -951,3 +951,45 @@ def test_reject_label_first_end_to_end_scores_at_the_label(tmp_path, monkeypatch
 def test_parse_answer_reject_tolerates_a_trailing_comma():
     assert pv.parse_answer_reject('{\n"label": "Non-depressed",\n"explanation": "x",\n}') == (0, "x", False)
     assert pv.parse_answer('{\n"explanation": "x",\n"label": "Non-depressed",\n}') == (None, "")  # binary unchanged
+
+
+# --------------------------------------------------------------------------- PHQ-8 Yes/No items
+
+
+def test_yesno_prompt_is_the_v4_prompt_with_only_the_scale_changed():
+    from experiments.manyshot_claude import run_claude_manyshot as claude
+    from experiments.manyshot_qwen_explain import prompt_phq8_yesno as yn
+
+    v4, y = claude.SYSTEM_PROMPT_ZEROSHOT_V4, yn.SYSTEM_PROMPT_YESNO
+    head = v4.split("Score each item")[0]
+    assert y.startswith(head) and v4.split("\n\nItems:\n")[1].split("\n\n")[0] == y.split("\n\nItems:\n")[1].split("\n\n")[0]
+    assert "more than half the days" in y and "0 = not at all" not in y
+    assert yn.parse_yesno_answer('{"items": ["Yes","yes","Yes","Yes","Yes","No","No","No"], "explanation": "x",}') \
+        == (1, "x", [1, 1, 1, 1, 1, 0, 0, 0])
+    assert yn.parse_yesno_answer('{"items": ["Yes","Yes","Yes","Yes","No","No","No","No"], "explanation": "x"}')[0] == 0
+    assert yn.parse_yesno_answer('{"items": ["Yes","maybe","No","No","No","No","No","No"]}') == (None, "", None)
+
+
+def test_yesno_end_to_end(tmp_path, monkeypatch):
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_phq8_yesno as yn
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest = tmp_path / "m.jsonl"
+    _write_daic_manifest(manifest)
+    FakeGenerator.answers = {
+        "302": '{"items": ["Yes","Yes","Yes","Yes","Yes","No","No","No"], "explanation": "e"}',
+        "305": '{"items": ["Yes","No","No","No","No","No","No","No"], "explanation": "e"}',
+        "308": '{"items": ["Yes","Yes","Yes","Yes","Yes","Yes","No","No"], "explanation": "e"}',
+        "311": '{"items": ["No","No","No","No","No","No","No","No"], "explanation": "e"}',
+    }
+    out = tmp_path / "yn"
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--out-dir", str(out),
+              "--allow-other-manifest", "--prompt", "zeroshot_phq8_yesno"], generator_factory=FakeGenerator)
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert by["302"]["pred"] == 1 and by["302"]["phq8_total"] == 5 and by["305"]["pred"] == 0
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "zeroshot_phq8_yesno" and info["system_prompt"] == yn.SYSTEM_PROMPT_YESNO
+    m = json.loads((out / "metrics.json").read_text())
+    assert m["n_phq8_total_missing"] == 0 and "auroc_phq8_total" in m

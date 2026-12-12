@@ -1,0 +1,40 @@
+"""PHQ-8 items answered Yes/No (Cenk Hoca, 2026-12-10: switch the 0-3 item scoring to Yes/No).
+
+Twin of the zero-shot 0-3 item prompt (claude_zeroshot_v4, run as ``zeroshot_phq8``): same head, same eight items,
+same "best estimate" rule; only the answer scale changes. Yes = bothered on more than half the days in the last two
+weeks (PHQ-8 option 2 or 3). Label rule, fixed before any run: Depressed if at least 5 Yes. Five items at "more than
+half the days" give a PHQ-8 total of at least 10 (the DAIC cut-off) and match the DSM-5 count of five symptoms.
+The threshold is not tuned on model results; the threshold-free view is the AUROC of the Yes count.
+"""
+from __future__ import annotations
+
+import json
+import re
+
+from experiments.manyshot_claude import run_claude_manyshot as claude_prompts
+
+YES_THRESHOLD = 5
+SYSTEM_PROMPT_YESNO = claude_prompts._ZS_HEAD + (
+    "Estimate how the participant would have answered each PHQ-8 item about the last two weeks, using what the "
+    "transcript says. For each item answer \"Yes\" if the participant was bothered by it on more than half the days, "
+    "otherwise \"No\". If the transcript has no direct evidence for an item, give your best estimate and say so in "
+    "the explanation.\n\nItems:\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(claude_prompts.PHQ8_ITEMS, 1))
+    + "\n\nAnswer with exactly one JSON object and nothing else:\n"
+    '{"items": [<item 1 "Yes" or "No">, ..., <item 8 "Yes" or "No">], "explanation": "<3-6 sentences>"}\n'
+    "The explanation must cite the transcript evidence behind the Yes answers."
+)
+
+
+def parse_yesno_answer(text: str) -> tuple[int | None, str, list[int] | None]:
+    """Eight Yes/No items (as 1/0) from the last JSON object; label = Yes count >= 5. None = INVALID."""
+    for m in reversed(list(re.finditer(r"\{.*?\}", text, flags=re.S))):
+        try:
+            obj = json.loads(re.sub(r",\s*\}$", "}", m.group(0)))
+        except json.JSONDecodeError:
+            continue
+        items = obj.get("items") if isinstance(obj, dict) else None
+        if isinstance(items, list) and len(items) == len(claude_prompts.PHQ8_ITEMS):
+            vals = [{"yes": 1, "no": 0}.get(str(x).strip().lower()) for x in items]
+            if None not in vals:
+                return int(sum(vals) >= YES_THRESHOLD), str(obj.get("explanation", "")).strip(), vals
+    return None, "", None
