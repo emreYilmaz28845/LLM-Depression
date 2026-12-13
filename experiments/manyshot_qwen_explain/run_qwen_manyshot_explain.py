@@ -71,14 +71,14 @@ from experiments.manyshot_qwen_explain import ozy183, prompt_phq8_yesno, prompt_
 # rubric_kimi = Kimi K3.1 Pro rubric of the target's CV fold + one transcript, no examples (DAIC 5-fold CV only).
 # v3_reject (C1, Cenk Hoca 2026-12-10) = v3_advisor with a third answer label "Can't tell"; binary example labels.
 PROMPTS = ("v3_advisor", "zeroshot_phq8", "rubric_v1", "v3_fourclass", "v3_exclude", "rubric_v2_fourclass",
-           "rubric_v2_exclude", "rubric_kimi", "v3_reject", "v3_reject_lf", "zeroshot_phq8_yesno",
+           "rubric_v2_exclude", "rubric_kimi", "v3_reject", "v3_reject_lf", "v3_reject_v2", "zeroshot_phq8_yesno",
            "rubric_kimi_yesno", "manyshot_phq8")
 # zeroshot_phq8_yesno (Cenk Hoca 2026-12-10) = zeroshot_phq8 with Yes/No items instead of 0-3 (prompt_phq8_yesno.py).
 PHQ8_PROMPTS = ("zeroshot_phq8", "zeroshot_phq8_yesno")
 # manyshot_phq8 (user 2026-12-13): the zeroshot_phq8 0-3 item prompt after the same labelled examples as v3_advisor
 # (same shots and order: DAIC 142 train+dev, Turkish LOPO 119). Examples carry only the binary label (Turkish has no
 # PHQ-8 items); the label rule stays item sum >= 10, fixed before the run (prompt_phq8_yesno.manyshot_phq8_system).
-REJECT_PROMPTS = ("v3_reject", "v3_reject_lf")  # _lf: label before explanation + cost of a wrong label
+REJECT_PROMPTS = ("v3_reject", "v3_reject_lf", "v3_reject_v2")  # _lf: label first + cost; _v2: explanation first + cost + "Can't tell" is acceptable
 RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude", "rubric_kimi", "rubric_kimi_yesno")
 KIMI_PROMPTS = ("rubric_kimi", "rubric_kimi_yesno")
 MANYSHOT_VARIANT = {"v3_fourclass": "fourclass", "v3_exclude": "exclude"}
@@ -356,7 +356,7 @@ def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[
         return (prompt_rubric.system_prompt(dataset, prompt, task.get("fold")),
                 prompt_rubric.target_block(task["target"]))
     if prompt in REJECT_PROMPTS:
-        return (system_with_shots_reject(dataset, task["shots"], prompt == "v3_reject_lf"),
+        return (system_with_shots_reject(dataset, task["shots"], prompt == "v3_reject_lf", prompt == "v3_reject_v2"),
                 target_block(task["target"], zero_shot=not task["shots"]))
     return (system_with_shots(dataset, task["shots"], MANYSHOT_VARIANT.get(prompt)),
             target_block(task["target"], zero_shot=not task["shots"]))
@@ -740,7 +740,7 @@ def main(argv=None, generator_factory=None) -> None:
     rubric = args.prompt in RUBRIC_PROMPTS
     fourclass = args.prompt in FOURCLASS_PROMPTS
     reject = args.prompt in REJECT_PROMPTS
-    sys_text = (system_prompt_reject(args.dataset, 0 if zs_v3 else 1, args.prompt == "v3_reject_lf") if reject else
+    sys_text = (system_prompt_reject(args.dataset, 0 if zs_v3 else 1, args.prompt == "v3_reject_lf", args.prompt == "v3_reject_v2") if reject else
                 prompt_phq8_yesno.manyshot_phq8_system(args.dataset, "<examples>") if ms_phq8 else
                 prompt_phq8_yesno.phq8_system_prompt(args.dataset, yesno) if zs_phq8 else
                 prompt_rubric.system_prompt(args.dataset, args.prompt, tasks[0].get("fold")) if rubric else

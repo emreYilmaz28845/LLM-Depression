@@ -948,6 +948,18 @@ def test_reject_label_first_end_to_end_scores_at_the_label(tmp_path, monkeypatch
     assert json.loads((out / "metrics.json").read_text())["reject"]["n_abstained"] == 1
 
 
+def test_reject_v2_prompt_is_v3_reject_plus_cost_and_encouragement():
+    for n in (0, 3):
+        v1 = pv.system_prompt_reject("daic", n)
+        v2 = pv.system_prompt_reject("daic", n, v2=True)
+        assert v2 == v1.replace(pv.REJECT_RULE, pv.REJECT_RULE + " " + pv.REJECT_COST + " " + pv.REJECT_ENCOURAGE)
+        assert v2.index('"explanation"') < v2.index('"label"')  # explanation first, unlike v3_reject_lf
+        assert "8" not in pv.REJECT_ENCOURAGE and "cut-off" not in v2  # no band or threshold hint
+    with pytest.raises(ValueError):
+        pv.system_prompt_reject("daic", 0, label_first=True, v2=True)
+    assert mod.REJECT_PROMPTS[-1] == "v3_reject_v2" and "v3_reject_v2" in mod.PROMPTS
+
+
 def test_parse_answer_reject_tolerates_a_trailing_comma():
     assert pv.parse_answer_reject('{\n"label": "Non-depressed",\n"explanation": "x",\n}') == (0, "x", False)
     assert pv.parse_answer('{\n"explanation": "x",\n"label": "Non-depressed",\n}') == (None, "")  # binary unchanged

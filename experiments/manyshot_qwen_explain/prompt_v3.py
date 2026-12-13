@@ -191,10 +191,21 @@ REJECT_FORMAT_LF = (
 )
 
 
-def system_prompt_reject(dataset: str, n_shots: int, label_first: bool = False) -> str:
+# v3_reject_v2 (2026-12-13, user): explanation first as in v3_reject (Cenk Hoca: asking for an explanation but
+# reading the label first is inconsistent), plus the cost sentence and an explicit statement that "Can't tell" is an
+# acceptable answer. Still no cut-off or band hint.
+REJECT_ENCOURAGE = (f'"{REJECT_TEXT}" is an acceptable and expected answer. Use it whenever the evidence does not '
+                    f'clearly support one label.')
+REJECT_FORMAT_V2 = REJECT_FORMAT + " " + REJECT_COST + " " + REJECT_ENCOURAGE
+
+
+def system_prompt_reject(dataset: str, n_shots: int, label_first: bool = False, v2: bool = False) -> str:
     """v3_advisor (n_shots > 0) or its zero-shot twin (n_shots == 0) with the reject label added.
-    ``label_first``: v3_reject_lf answer format (label before explanation, cost of a wrong label stated)."""
-    fmt = REJECT_FORMAT_LF if label_first else REJECT_FORMAT
+    ``label_first``: v3_reject_lf answer format (label before explanation, cost of a wrong label stated).
+    ``v2``: v3_reject_v2 (explanation first, cost sentence, "Can't tell" stated as acceptable)."""
+    if label_first and v2:
+        raise ValueError("label_first and v2 are separate prompts.")
+    fmt = REJECT_FORMAT_LF if label_first else REJECT_FORMAT_V2 if v2 else REJECT_FORMAT
     if n_shots == 0:
         return (
             "You are assisting a research study on depression screening from interview transcripts. "
@@ -214,8 +225,8 @@ def system_prompt_reject(dataset: str, n_shots: int, label_first: bool = False) 
     )
 
 
-def system_with_shots_reject(dataset: str, shots: list[dict], label_first: bool = False) -> str:
-    sys_text = system_prompt_reject(dataset, len(shots), label_first)
+def system_with_shots_reject(dataset: str, shots: list[dict], label_first: bool = False, v2: bool = False) -> str:
+    sys_text = system_prompt_reject(dataset, len(shots), label_first, v2)
     return sys_text + "\n\n" + shot_block(shots) if shots else sys_text
 
 
