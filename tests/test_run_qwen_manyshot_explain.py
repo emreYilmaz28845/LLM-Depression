@@ -1100,3 +1100,19 @@ def test_manyshot_phq8_turkish_lopo_and_daic(tmp_path, monkeypatch):
     assert sysm.endswith("### Example 1\nTranscript:\nta\nLabel: Depressed")
     m = json.loads((out / "metrics.json").read_text())
     assert m["auroc_phq8_total"] == 1.0
+    # Turkish CV (2026-12-13): the LoRA outer folds, shots = the fold's train subjects only, fold-mean headline
+    folds = tmp_path / "folds.csv"
+    ids = sorted(scores)
+    _write_folds(folds, "turkish", ids, {s: int(scores[s] >= 17) for s in ids}, k=2)
+    cv = tmp_path / "ms_cv"
+    mod.main(["--dataset", "turkish", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--out-dir", str(cv), "--prompt", "manyshot_phq8",
+              "--protocol", "folds", "--folds-csv", str(folds)], generator_factory=FakeGenerator)
+    recs = [json.loads(line) for line in (cv / "responses.jsonl").read_text().splitlines()]
+    assert {r["subject_id"]: r["phq8_total"] for r in recs} == totals
+    for r in recs:  # shots = the other fold only
+        assert sorted(r["example_subjects"]) == [s for n, s in enumerate(ids) if n % 2 != r["fold"]]
+    m = json.loads((cv / "metrics.json").read_text())
+    assert m["n_folds"] == 2 and m["complete"] and m["fold_mean_macro_f1"] == 1.0 and m["auroc_phq8_total"] == 1.0
+    info = json.loads((cv / "run_info.json").read_text())
+    assert info["protocol"].startswith("LoRA outer folds") and info["prompt_version"] == "manyshot_phq8"

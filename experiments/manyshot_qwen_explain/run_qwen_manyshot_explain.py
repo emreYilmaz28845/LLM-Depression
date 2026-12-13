@@ -716,12 +716,11 @@ def main(argv=None, generator_factory=None) -> None:
         else:
             ozy183.attach_phq(subjects, args.phq_dir)
     if folds_protocol:
-        allowed = (("v3_advisor", "v3_fourclass") + KIMI_PROMPTS + REJECT_PROMPTS if args.dataset == "daic"
-                   else ("v3_advisor", "v3_fourclass") + KIMI_PROMPTS + REJECT_PROMPTS if args.dataset == "turkish"
-                   else ("v3_advisor",))
+        allowed = (("v3_advisor", "v3_fourclass", "manyshot_phq8") + KIMI_PROMPTS + REJECT_PROMPTS
+                   if args.dataset in ("daic", "turkish") else ("v3_advisor",))
         if args.prompt not in allowed or args.targets != "test":
             raise SystemExit("--protocol folds: v3_advisor (all datasets), v3_fourclass (DAIC CV, Turkish), "
-                             "v3_reject (DAIC CV, Turkish) or rubric_kimi (DAIC CV, Turkish) only.")
+                             "v3_reject, rubric_kimi or manyshot_phq8 (DAIC CV, Turkish) only.")
         if not args.folds_csv:
             raise SystemExit("--protocol folds needs --folds-csv.")
         folds_sha = sha256_file(args.folds_csv)
@@ -781,8 +780,10 @@ def main(argv=None, generator_factory=None) -> None:
                            "Qwen3.8-27B many-shot PHQ-8 item scores 0-3 (label = sum >= 10)" if ms_phq8 else
                            "Qwen3.8-27B many-shot with generated explanation (advisor prompt)"),
             "dataset": args.dataset,
-            "protocol": ((("official train+dev shots (fixed order), official test targets" if args.dataset == "daic"
-                          else "LOPO: each participant classified after the other 119")
+            "protocol": (((f"{fold_name}: target in fold k after all fold-k train subjects (fixed global order)"
+                           if folds_protocol else
+                           "official train+dev shots (fixed order), official test targets" if args.dataset == "daic"
+                           else "LOPO: each participant classified after the other 119")
                           + "; examples with binary labels, answer = PHQ-8 item scores 0-3, label = sum >= 10")
                          if ms_phq8 else
                          f"zero-shot PHQ-8 items Yes/No (label = Yes count >= {prompt_phq8_yesno.YES_THRESHOLD}), "
