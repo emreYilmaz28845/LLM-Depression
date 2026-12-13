@@ -38,3 +38,29 @@ def test_build_uses_the_qwen_zero_shot_text_and_parse_scores(tmp_path):
     assert [(r["subject_id"], r["pred"], r["explanation"]) for r in recs] == [
         ("t0", 0, "because"), ("t1", 0, "because"), ("t2", 1, "because")]
     assert m["missing"] == 1 and not m["complete"] and m["macro_f1"] == 1.0
+
+
+def test_phq8_prompt_matches_qwen_and_parses_item_totals(tmp_path):
+    scores = {"t0": 5.0, "t1": 15.0, "t2": 20.0, "t3": 30.0}
+    man = tmp_path / "m.jsonl"
+    _manifest(man, scores)
+    prompts = tmp_path / "prompts_turkish.jsonl"
+    kz.build("turkish", man, prompts, allow_other_manifest=True, prompt="zeroshot_phq8")
+    rows = [json.loads(x) for x in prompts.read_text().splitlines()]
+    subjects = ms.load_subjects("turkish", man)
+    sys_q, user_q = ms.prompt_texts("turkish", {"target": subjects["t1"], "shots": []}, "zeroshot_phq8")
+    r1 = next(r for r in rows if r["subject_id"] == "t1")
+    assert (r1["system"], r1["user"]) == (sys_q, user_q) and r1["prompt"] == "zeroshot_phq8"
+    assert "PHQ-8" in r1["system"]
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    items = {"t0": [0] * 8, "t1": [1] * 8, "t2": [2, 2, 2, 1, 1, 1, 0, 0], "t3": [3] * 8}  # totals 0, 8, 9, 24
+    for sid, it in items.items():
+        content = json.dumps({"items": it, "explanation": "why"})
+        (raw / f"turkish_{sid}.json").write_text(json.dumps(
+            {"choices": [{"message": {"content": content}, "finish_reason": "stop"}], "usage": {}, "_seconds": 1}))
+    m = kz.parse(prompts, raw, tmp_path / "out")
+    recs = {r["subject_id"]: r for r in map(json.loads, (tmp_path / "out" / "responses.jsonl").read_text().splitlines())}
+    assert [recs[s]["pred"] for s in sorted(recs)] == [0, 0, 0, 1]  # sum >= 10
+    assert [recs[s]["phq8_total"] for s in sorted(recs)] == [0, 8, 9, 24]
+    assert m["auroc_phq8_total"] == 1.0 and m["spearman_phq8_total_vs_score"] == 1.0 and m["complete"]

@@ -8,6 +8,11 @@ explanations alone (the reverse of the 12-10 reader test).
 
 Turkish transcripts never leave MN5: run build and parse there.
 
+--prompt zeroshot_phq8 (user 2026-12-13, to-do item 20): the same zero-shot PHQ-8 0-3 item prompt Qwen ran
+(prompt_phq8_yesno.phq8_system_prompt(dataset, False): DAIC claude_zeroshot_v4, Turkish TURKISH_HEAD), parsed with
+claude_prompts.parse_items_answer; label = item sum >= 10, fixed before the run. Threshold-free view: AUROC of the
+item total and its Spearman with the questionnaire score (PHQ-8 for DAIC, BDI-II for Turkish).
+
   build: python experiments/kimi_v3/kimi_v3_zeroshot.py build --dataset daic --manifest M --out prompts_daic.jsonl
   (Kimi job: experiments/kimi_v3/kimi_chat_client.py writes RAW/<key>.json)
   parse: python experiments/kimi_v3/kimi_v3_zeroshot.py parse --prompts prompts_daic.jsonl --raw-dir RAW --out-dir OUT
@@ -25,28 +30,34 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from experiments.manyshot_qwen_explain import run_qwen_manyshot_explain as ms  # noqa: E402
+from experiments.manyshot_claude.run_claude_manyshot import parse_items_answer  # noqa: E402
 from experiments.manyshot_qwen_explain.prompt_v3 import parse_answer  # noqa: E402
 
+PROMPTS = {"v3_advisor": "v3_advisor zero-shot (same text as Qwen)",
+           "zeroshot_phq8": "zero-shot PHQ-8 items 0-3, label = item sum >= 10 (same text as Qwen zeroshot_phq8)"}
 
-def build(dataset: str, manifest: Path, out: Path, allow_other_manifest: bool = False) -> None:
+
+def build(dataset: str, manifest: Path, out: Path, allow_other_manifest: bool = False,
+          prompt: str = "v3_advisor") -> None:
     sha = ms.sha256_file(manifest)
     if sha != ms.REFERENCE_MANIFEST_SHA256[dataset] and not allow_other_manifest:
         raise SystemExit(f"Manifest sha256 {sha[:12]} is not the {dataset} reference.")
     subjects = ms.load_subjects(dataset, manifest)
-    tasks = ms.build_tasks(dataset, subjects, 0, "v3_advisor", "test", n_shots=0)
+    tasks = ms.build_tasks(dataset, subjects, 0, prompt, "test", n_shots=0)
     rows = []
     for t in tasks:
         assert not t["shots"]
-        system, user = ms.prompt_texts(dataset, t, "v3_advisor")
+        system, user = ms.prompt_texts(dataset, t, prompt)
         tg = t["target"]
         rows.append({"key": f"{dataset}_{tg['subject_id']}", "dataset": dataset, "subject_id": tg["subject_id"],
-                     "label": tg["label"], "score": tg.get("score"), "system": system, "user": user,
+                     "label": tg["label"], "score": tg.get("score"), "phq8": tg.get("phq8"), "prompt": prompt,
+                     "system": system, "user": user,
                      "system_sha256": ms.sha256_text(system)})
     if len({r["system_sha256"] for r in rows}) != 1:
         raise AssertionError("Zero-shot prompts must share one system prompt.")
     out.write_text("".join(json.dumps(r) + "\n" for r in rows))
     meta = {"dataset": dataset, "n": len(rows), "manifest": str(manifest), "manifest_sha256": sha,
-            "system_sha256": rows[0]["system_sha256"], "prompt": "v3_advisor zero-shot (same text as Qwen)"}
+            "system_sha256": rows[0]["system_sha256"], "prompt": PROMPTS[prompt]}
     out.with_suffix(".meta.json").write_text(json.dumps(meta, indent=1))
     print(json.dumps(meta))
 
@@ -63,20 +74,38 @@ def parse(prompts: Path, raw_dir: Path, out_dir: Path) -> dict:
         res = json.loads(f.read_text())
         msg = res["choices"][0]["message"]
         answer = (msg.get("content") or "").strip()
-        pred, explanation = parse_answer(answer)
+        items = None
+        if r.get("prompt", "v3_advisor") == "zeroshot_phq8":
+            pred, explanation, items = parse_items_answer(answer)
+        else:
+            pred, explanation = parse_answer(answer)
+        extra = {} if r.get("prompt", "v3_advisor") != "zeroshot_phq8" else {
+            "phq8": r.get("phq8"), "phq8_items": items, "phq8_total": sum(items) if items is not None else None}
         records.append({"subject_id": r["subject_id"], "label": r["label"], "score": r.get("score"), "pred": pred,
                         "pred_text": ms.LABEL_TEXT.get(pred, "INVALID"), "explanation": explanation,
                         "raw_answer": answer, "finish_reason": res["choices"][0].get("finish_reason"),
-                        "usage": res.get("usage", {}), "seconds": res.get("_seconds")})
+                        "usage": res.get("usage", {}), "seconds": res.get("_seconds"), **extra})
     (out_dir / "responses.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records))
+    prompt = rows[0].get("prompt", "v3_advisor") if rows else "v3_advisor"
     m = {"dataset": rows[0]["dataset"] if rows else None, "model": "Kimi K3.1 Pro (no thinking, greedy)",
-         "prompt": "v3_advisor zero-shot (same text as Qwen)",
+         "prompt": PROMPTS[prompt],
          "aggregation": "pooled subject-level, one answer per subject (INVALID = wrong)",
          **(ms.metrics(records) if records else {}), "complete": not missing, "missing": len(missing),
          "unfinished_answers": sum(x["finish_reason"] != "stop" for x in records)}
+    if prompt == "zeroshot_phq8" and records:  # threshold-free view, as in the Qwen runner
+        tot = [x["phq8_total"] for x in records]
+        m["n_phq8_total_missing"] = sum(t is None for t in tot)
+        if None not in tot and len({x["label"] for x in records}) == 2:
+            m["auroc_phq8_total"] = round(ms._auroc([x["label"] for x in records], tot), 4)
+        pairs = [(x["phq8_total"], x["score"] if x.get("score") is not None else x.get("phq8")) for x in records
+                 if x["phq8_total"] is not None]
+        pairs = [q for q in pairs if q[1] is not None]
+        if len(pairs) > 2:
+            m["spearman_phq8_total_vs_score"] = round(ms._spearman(*zip(*pairs)), 4)
+            m["n_spearman"] = len(pairs)
     (out_dir / "metrics.json").write_text(json.dumps(m, indent=1))
     (out_dir / "run_info.json").write_text(json.dumps({
-        "experiment": "Kimi K3.1 Pro, Qwen v3 zero-shot prompt", "prompts": str(prompts),
+        "experiment": f"Kimi K3.1 Pro, {PROMPTS[prompt]}", "prompts": str(prompts),
         "system_sha256": rows[0]["system_sha256"] if rows else None, "raw_dir": str(raw_dir),
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}, indent=1))
     return m
@@ -90,13 +119,14 @@ def main(argv=None) -> None:
     b.add_argument("--manifest", type=Path, required=True)
     b.add_argument("--out", type=Path, required=True)
     b.add_argument("--allow-other-manifest", action="store_true")
+    b.add_argument("--prompt", choices=tuple(PROMPTS), default="v3_advisor")
     q = sub.add_parser("parse")
     q.add_argument("--prompts", type=Path, required=True)
     q.add_argument("--raw-dir", type=Path, required=True)
     q.add_argument("--out-dir", type=Path, required=True)
     a = p.parse_args(argv)
     if a.cmd == "build":
-        build(a.dataset, a.manifest, a.out, a.allow_other_manifest)
+        build(a.dataset, a.manifest, a.out, a.allow_other_manifest, a.prompt)
     else:
         m = parse(a.prompts, a.raw_dir, a.out_dir)
         print(json.dumps({k: v for k, v in m.items() if not isinstance(v, (dict, list))}))
