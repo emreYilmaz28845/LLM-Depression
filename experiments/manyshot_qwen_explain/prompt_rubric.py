@@ -52,8 +52,16 @@ KIMI_RUBRICS = {
 # explanations + BDI labels (Kimi runs on MN5, so Turkish data stays local).
 # Yes/No versions (2026-12-12, Cenk Hoca 12-10: rubric items Yes/No): same inputs, examples and order as above
 # (build_prompts_yesno.py, MN5 kimi_rubric/out/yesno_think30k), every criterion a Yes/No question, rule = Yes count >= K.
-# Pinned once the Kimi run has written them; files rubrics_kimi/<key>_yesno.md.
-KIMI_YESNO_RUBRICS: dict[str, str] = {}
+# Files rubrics_kimi/<key>_yesno.md = Kimi's rubric.md; in the five Turkish ones Kimi put its "Required output" JSON
+# format under "Notes for the researchers", so those lines are appended verbatim from raw_answer.md.
+KIMI_YESNO_RUBRICS = {
+    "traindev": "3bbda5209cc3bea1866a7808406ad695030729b30e35df457ff83ecb8388921c",
+    "tr_fold0": "b2f3fdca9102ca21ca88aab0adbda9699f6051e86d7865c2761ed0deb10a6066",
+    "tr_fold1": "4fc51530363d5effaa273bec68d9d9c43130cd1feec711a86308b911c4855035",
+    "tr_fold2": "53943d5e02fd14b1a235c1ee7188981a1829b051d52a853128f6f046966614c4",
+    "tr_fold3": "ec012180c5b1ad6e88a953c2fe6ec7161a0f7581c3c17fbdf7ae8d7c33aa120e",
+    "tr_fold4": "5f7380818473bdab5f8fb61db513ddc1c81a3c9c57373c2ea26b49a5a45c81d6",
+}
 KIMI_PROMPTS = ("rubric_kimi", "rubric_kimi_yesno")
 KIMI_DIR = Path(__file__).with_name("rubrics_kimi")
 # Allowed score range per criterion, as written in the rubric.

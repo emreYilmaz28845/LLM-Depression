@@ -1042,6 +1042,7 @@ def test_kimi_yesno_rubric_parsing_and_pinning(tmp_path, monkeypatch):
     text = "# Yes/No rubric\nC1? ...\nDepressed if Yes >= 2.\n"
     (tmp_path / "traindev_yesno.md").write_text(text)
     monkeypatch.setattr(pr, "KIMI_DIR", tmp_path)
+    monkeypatch.setattr(pr, "KIMI_YESNO_RUBRICS", {})
     with pytest.raises(ValueError, match="not pinned"):
         pr.system_prompt("daic", "rubric_kimi_yesno")
     monkeypatch.setattr(pr, "KIMI_YESNO_RUBRICS", {"traindev": hashlib.sha256(text.encode()).hexdigest()})
@@ -1057,3 +1058,7 @@ def test_kimi_yesno_rubric_parsing_and_pinning(tmp_path, monkeypatch):
     assert mod.build_tasks("turkish", _subjects(3), 0, "rubric_v1")  # unchanged
     with pytest.raises(ValueError, match="folds"):
         mod.build_tasks("turkish", _subjects(3), 0, "rubric_kimi_yesno")
+    monkeypatch.undo()
+    for key, digest in pr.KIMI_YESNO_RUBRICS.items():  # the pinned files in the repo
+        text = (pr.KIMI_DIR / f"{key}_yesno.md").read_text()
+        assert hashlib.sha256(text.encode()).hexdigest() == digest and '"yes_count"' in text
