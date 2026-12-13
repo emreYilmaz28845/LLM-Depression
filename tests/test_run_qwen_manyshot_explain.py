@@ -1062,3 +1062,41 @@ def test_kimi_yesno_rubric_parsing_and_pinning(tmp_path, monkeypatch):
     for key, digest in pr.KIMI_YESNO_RUBRICS.items():  # the pinned files in the repo
         text = (pr.KIMI_DIR / f"{key}_yesno.md").read_text()
         assert hashlib.sha256(text.encode()).hexdigest() == digest and '"yes_count"' in text
+
+
+def test_manyshot_phq8_turkish_lopo_and_daic(tmp_path, monkeypatch):
+    """2026-12-13: PHQ-8 0-3 items after the v3_advisor examples (same shots and order); label = item sum >= 10."""
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_phq8_yesno as yn
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    scores = {"t0": 5.0, "t1": 15.0, "t2": 17.0, "t3": 30.0}
+    manifest = tmp_path / "m.jsonl"
+    with manifest.open("w") as f:
+        for sid, score in scores.items():
+            for cond in ("pos_only_t17", "negative_only_t17"):
+                f.write(json.dumps({"dataset": "turkish", "subject_id": sid, "dataset_variant": cond,
+                                    "sample_id": f"{sid}_{cond}_1", "chunk_id": "1", "question_id": "",
+                                    "audio_path": f"/a/{sid}/{cond}/1.wav", "transcript": f"words of {sid}",
+                                    "label": int(score >= 17), "score": score}) + "\n")
+    totals = {"t0": 2, "t1": 9, "t2": 10, "t3": 20}
+    FakeGenerator.answers = {s: json.dumps({"items": [k // 8 + (i < k % 8) for i in range(8)], "explanation": "e"})
+                             for s, k in totals.items()}
+    out = tmp_path / "ms"
+    mod.main(["--dataset", "turkish", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--out-dir", str(out), "--prompt", "manyshot_phq8"],
+             generator_factory=FakeGenerator)
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert {s: by[s]["phq8_total"] for s in by} == totals
+    assert [by[s]["pred"] for s in sorted(by)] == [0, 0, 1, 1]
+    assert all(len(r["example_subjects"]) == 3 and s not in r["example_subjects"] for s, r in by.items())
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "manyshot_phq8" and info["n_shots"] == {"min": 3, "max": 3}
+    # system = Turkish 0-3 prompt + note + the v3 example block
+    sysm, _ = mod.prompt_texts("turkish", {"target": {"text": "x"}, "shots": [
+        {"subject_id": "a", "text": "ta", "label": 1}]}, "manyshot_phq8")
+    assert sysm.startswith(yn.phq8_system_prompt("turkish", False)) and yn.MANYSHOT_NOTE in sysm
+    assert sysm.endswith("### Example 1\nTranscript:\nta\nLabel: Depressed")
+    m = json.loads((out / "metrics.json").read_text())
+    assert m["auroc_phq8_total"] == 1.0

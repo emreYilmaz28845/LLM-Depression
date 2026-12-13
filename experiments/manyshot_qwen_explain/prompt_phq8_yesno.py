@@ -57,3 +57,15 @@ def phq8_system_prompt(dataset: str, yesno: bool) -> str:
         assert daic.startswith(claude_prompts._ZS_HEAD)
         return TURKISH_HEAD + daic[len(claude_prompts._ZS_HEAD):]
     raise ValueError("PHQ-8 item prompts: DAIC or Turkish only.")
+
+
+# Many-shot PHQ-8 0-3 (user 2026-12-13): the 0-3 item prompt above (DAIC: claude_zeroshot_v4 unchanged; Turkish:
+# TURKISH_HEAD), then one paragraph on the examples, then the v3_advisor labelled-example block. The examples have
+# binary labels only; the answer format and the label rule (item sum >= 10) are the zero-shot ones.
+MANYSHOT_NOTE = ("Below are numbered labelled examples: transcripts of other participants of this study, each followed "
+                 "by that participant's true label. Use them to see what the evidence for each label looks like in "
+                 "these interviews, then score the final participant's PHQ-8 items in the format above.")
+
+
+def manyshot_phq8_system(dataset: str, examples: str) -> str:
+    return phq8_system_prompt(dataset, False) + "\n\n" + MANYSHOT_NOTE + "\n\n" + examples
