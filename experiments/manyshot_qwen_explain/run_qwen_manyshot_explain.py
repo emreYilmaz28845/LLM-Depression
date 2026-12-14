@@ -720,7 +720,7 @@ def main(argv=None, generator_factory=None) -> None:
         else:
             ozy183.attach_phq(subjects, args.phq_dir)
     if folds_protocol:
-        allowed = (("v3_advisor", "v3_fourclass", "manyshot_phq8") + KIMI_PROMPTS + REJECT_PROMPTS
+        allowed = (("v3_advisor", "v3_decide", "v3_fourclass", "manyshot_phq8") + KIMI_PROMPTS + REJECT_PROMPTS
                    if args.dataset in ("daic", "turkish") else ("v3_advisor",))
         if args.prompt not in allowed or args.targets != "test":
             raise SystemExit("--protocol folds: v3_advisor (all datasets), v3_fourclass (DAIC CV, Turkish), "
