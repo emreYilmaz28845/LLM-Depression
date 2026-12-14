@@ -844,6 +844,7 @@ def main(argv=None, generator_factory=None) -> None:
         if rubric:
             info["rubric_sha256"] = (prompt_rubric.KIMI_RUBRICS if args.prompt == "rubric_kimi"
                                      else prompt_rubric.KIMI_YESNO_RUBRICS if args.prompt == "rubric_kimi_yesno"
+                                     else prompt_rubric.KIMI_TX_RUBRICS if args.prompt == "rubric_kimi_tx"
                                      else prompt_rubric.RUBRICS[args.prompt][1])
         if args.prompt in MANYSHOT_VARIANT or args.prompt in ("rubric_v2_fourclass", "rubric_v2_exclude"):
             info["ozy183"] = {"band_not_confident": list(ozy183.BANDS.get(args.dataset, ozy183.BAND)),
