@@ -57,7 +57,7 @@ from experiments.manyshot_claude import run_claude_manyshot as claude_prompts  #
 from experiments.manyshot_qwen_explain.prompt_v3 import (  # noqa: E402
     LABEL_TEXT, LABEL_VALUE_START, PROMPT_VERSION, REJECT_TEXT, cited_examples, parse_answer, parse_answer_reject,
     parse_confidence, shot_block, system_prompt, system_prompt_reject, system_prompt_zeroshot, system_with_shots,
-    system_with_shots_reject, target_block,
+    system_with_shots_reject, target_block, system_prompt_decide, system_with_shots_decide,
 )
 from experiments.manyshot_qwen_explain import ozy183, prompt_phq8_yesno, prompt_rubric  # noqa: E402
 
@@ -72,7 +72,8 @@ from experiments.manyshot_qwen_explain import ozy183, prompt_phq8_yesno, prompt_
 # v3_reject (C1, Cenk Hoca 2026-12-10) = v3_advisor with a third answer label "Can't tell"; binary example labels.
 PROMPTS = ("v3_advisor", "zeroshot_phq8", "rubric_v1", "v3_fourclass", "v3_exclude", "rubric_v2_fourclass",
            "rubric_v2_exclude", "rubric_kimi", "v3_reject", "v3_reject_lf", "v3_reject_v2", "zeroshot_phq8_yesno",
-           "rubric_kimi_yesno", "manyshot_phq8")
+           "rubric_kimi_yesno", "manyshot_phq8", "v3_decide")
+# v3_decide (Cenk Hoca 2026-12-14): v3 zero-/many-shot text without the explanation request; answer {"label": ...} only.
 # zeroshot_phq8_yesno (Cenk Hoca 2026-12-10) = zeroshot_phq8 with Yes/No items instead of 0-3 (prompt_phq8_yesno.py).
 PHQ8_PROMPTS = ("zeroshot_phq8", "zeroshot_phq8_yesno")
 # manyshot_phq8 (user 2026-12-13): the zeroshot_phq8 0-3 item prompt after the same labelled examples as v3_advisor
@@ -355,6 +356,9 @@ def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[
     if prompt in RUBRIC_PROMPTS:
         return (prompt_rubric.system_prompt(dataset, prompt, task.get("fold")),
                 prompt_rubric.target_block(task["target"]))
+    if prompt == "v3_decide":
+        return (system_with_shots_decide(dataset, task["shots"]),
+                target_block(task["target"], zero_shot=not task["shots"]))
     if prompt in REJECT_PROMPTS:
         return (system_with_shots_reject(dataset, task["shots"], prompt == "v3_reject_lf", prompt == "v3_reject_v2"),
                 target_block(task["target"], zero_shot=not task["shots"]))
@@ -740,7 +744,8 @@ def main(argv=None, generator_factory=None) -> None:
     rubric = args.prompt in RUBRIC_PROMPTS
     fourclass = args.prompt in FOURCLASS_PROMPTS
     reject = args.prompt in REJECT_PROMPTS
-    sys_text = (system_prompt_reject(args.dataset, 0 if zs_v3 else 1, args.prompt == "v3_reject_lf", args.prompt == "v3_reject_v2") if reject else
+    sys_text = (system_prompt_decide(args.dataset, 0 if args.n_shots == 0 else 1) if args.prompt == "v3_decide" else
+                system_prompt_reject(args.dataset, 0 if zs_v3 else 1, args.prompt == "v3_reject_lf", args.prompt == "v3_reject_v2") if reject else
                 prompt_phq8_yesno.manyshot_phq8_system(args.dataset, "<examples>") if ms_phq8 else
                 prompt_phq8_yesno.phq8_system_prompt(args.dataset, yesno) if zs_phq8 else
                 prompt_rubric.system_prompt(args.dataset, args.prompt, tasks[0].get("fold")) if rubric else
@@ -778,6 +783,7 @@ def main(argv=None, generator_factory=None) -> None:
                            if args.prompt in KIMI_PROMPTS else
                            "Qwen3.8-27B with the Opus rubric (no examples)" if rubric else
                            "Qwen3.8-27B many-shot PHQ-8 item scores 0-3 (label = sum >= 10)" if ms_phq8 else
+                           "Qwen3.8-27B v3 prompt, decide only (no explanation)" if args.prompt == "v3_decide" else
                            "Qwen3.8-27B many-shot with generated explanation (advisor prompt)"),
             "dataset": args.dataset,
             "protocol": (((f"{fold_name}: target in fold k after all fold-k train subjects (fixed global order)"

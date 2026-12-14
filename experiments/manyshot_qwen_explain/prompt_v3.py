@@ -103,6 +103,35 @@ def system_prompt_zeroshot(dataset: str) -> str:
     )
 
 
+DECIDE_FORMAT = ('Answer with exactly one JSON object and nothing else:\n'
+                 '{"label": "Depressed" or "Non-depressed"}')
+
+
+def system_prompt_decide(dataset: str, n_shots: int) -> str:
+    """Decide-only twin of the v3 prompts (v3_decide, Cenk Hoca 2026-12-14: "explain and decide" vs "decide"):
+    the same text with only the request for an explanation and the explanation field removed. Zero-shot drops
+    "Explain your answer."; many-shot keeps "Base your answer on the examples in the prompt." and drops
+    "and explain your answer" and the line about referring to examples by number."""
+    explain_fmt = ('Answer with exactly one JSON object and nothing else, with the explanation first:\n'
+                   '{"explanation": "<3-6 sentences>", "label": "Depressed" or "Non-depressed"}')
+    if n_shots == 0:
+        base = system_prompt_zeroshot(dataset)
+        out = base.replace("Explain your answer.\n\n", "").replace(explain_fmt, DECIDE_FORMAT)
+    else:
+        base = system_prompt(dataset)
+        out = (base.replace(ADVISOR_SENTENCE, "Base your answer on the examples in the prompt.")
+               .replace(explain_fmt + "\nYou may refer to the labelled examples by their number.", DECIDE_FORMAT))
+    if "xplain" in out or "explanation" in out or DECIDE_FORMAT not in out:
+        raise AssertionError("decide-only prompt still asks for an explanation")
+    return out
+
+
+def system_with_shots_decide(dataset: str, shots: list[dict]) -> str:
+    if not shots:
+        return system_prompt_decide(dataset, 0)
+    return system_prompt_decide(dataset, len(shots)) + "\n\n" + shot_block(shots)
+
+
 def shot_block(shots: list[dict], variant: str | None = None) -> str:
     parts = ["LABELLED EXAMPLES"]
     for i, s in enumerate(shots, 1):

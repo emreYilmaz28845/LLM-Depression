@@ -1128,3 +1128,15 @@ def test_manyshot_phq8_turkish_lopo_and_daic(tmp_path, monkeypatch):
     assert m["n_folds"] == 2 and m["complete"] and m["fold_mean_macro_f1"] == 1.0 and m["auroc_phq8_total"] == 1.0
     info = json.loads((cv / "run_info.json").read_text())
     assert info["protocol"].startswith("LoRA outer folds") and info["prompt_version"] == "manyshot_phq8"
+
+
+def test_v3_decide_prompt_is_v3_without_explanation():
+    from experiments.manyshot_qwen_explain import prompt_v3 as p
+    for d in ("daic", "turkish"):
+        z = p.system_prompt_decide(d, 0)
+        assert "xplain" not in z and p.DECIDE_FORMAT in z
+        assert z.split("\n\n")[0] == p.system_prompt_zeroshot(d).split("\n\n")[0]
+        m = p.system_with_shots_decide(d, [{"text": "t", "label": 0}])
+        assert "xplain" not in m and "Label: Non-depressed" in m
+        assert m.split("\n\n")[:2] == p.system_prompt(d).split("\n\n")[:2]
+    assert p.parse_answer('{"label": "Non-depressed"}') == (0, "")
