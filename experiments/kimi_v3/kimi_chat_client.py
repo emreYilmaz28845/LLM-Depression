@@ -40,7 +40,49 @@ def one(row: dict, raw: Path, a) -> str:
             f"finish={res['choices'][0].get('finish_reason')}")
 
 
-def main() -> None:
+def run_rows(rows: list[dict], raw: Path, a) -> tuple[int, int]:
+    """Send rows concurrently; with --warm-prefix, group by system_sha256 and send the first
+    uncached prompt in each group alone so vLLM caches the ~210k-241k shared prefix once."""
+    total, done, n_err = len(rows), 0, 0
+    if not a.warm_prefix:
+        with cf.ThreadPoolExecutor(a.workers) as ex:
+            for line in ex.map(lambda r: one(r, raw, a), rows):
+                done += 1
+                n_err += "ERROR" in line
+                print(f"[{done}/{total}] {line}", flush=True)
+        return total, n_err
+    groups: list[list[dict]] = []
+    idx_by_key: dict[str, int] = {}
+    for r in rows:
+        gk = r.get("system_sha256") or r["key"]
+        if gk not in idx_by_key:
+            idx_by_key[gk] = len(groups)
+            groups.append([])
+        groups[idx_by_key[gk]].append(r)
+    for gi, grp in enumerate(groups, 1):
+        pending = [r for r in grp if not (raw / f"{r['key']}.json").exists()]
+        skipped = [r for r in grp if (raw / f"{r['key']}.json").exists()]
+        for r in skipped:
+            done += 1
+            print(f"[{done}/{total}] {r['key']}: skip", flush=True)
+        if not pending:
+            continue
+        first, rest = pending[0], pending[1:]
+        print(f"prefix group {gi}/{len(groups)}: warming {first['key']} then {len(rest)} parallel", flush=True)
+        line = one(first, raw, a)
+        done += 1
+        n_err += "ERROR" in line
+        print(f"[{done}/{total}] {line}", flush=True)
+        if rest:
+            with cf.ThreadPoolExecutor(a.workers) as ex:
+                for line in ex.map(lambda r: one(r, raw, a), rest):
+                    done += 1
+                    n_err += "ERROR" in line
+                    print(f"[{done}/{total}] {line}", flush=True)
+    return total, n_err
+
+
+def main(argv=None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--prompts", required=True, nargs="+", type=Path)
     ap.add_argument("--raw-dir", required=True, type=Path)
@@ -50,18 +92,17 @@ def main() -> None:
     ap.add_argument("--thinking", action="store_true")
     ap.add_argument("--workers", type=int, default=64)
     ap.add_argument("--timeout", type=int, default=5400)
-    a = ap.parse_args()
+    ap.add_argument("--warm-prefix", action="store_true",
+                    help="Group by system_sha256 and send the first uncached request per group alone before fanning out")
+    a = ap.parse_args(argv)
     a.raw_dir.mkdir(parents=True, exist_ok=True)
     rows = [json.loads(x) for p in a.prompts for x in p.read_text().splitlines() if x.strip()]
     if len({r["key"] for r in rows}) != len(rows):
         raise SystemExit("Duplicate prompt keys.")
-    print(f"{len(rows)} prompts, {a.workers} workers, thinking={a.thinking}, max_tokens={a.max_tokens}", flush=True)
-    n_err = 0
-    with cf.ThreadPoolExecutor(a.workers) as ex:
-        for k, line in enumerate(ex.map(lambda r: one(r, a.raw_dir, a), rows), 1):
-            n_err += "ERROR" in line
-            print(f"[{k}/{len(rows)}] {line}", flush=True)
-    print(f"done: {len(rows) - n_err}/{len(rows)} ok", flush=True)
+    print(f"{len(rows)} prompts, {a.workers} workers, thinking={a.thinking}, max_tokens={a.max_tokens}, "
+          f"warm_prefix={a.warm_prefix}", flush=True)
+    total, n_err = run_rows(rows, a.raw_dir, a)
+    print(f"done: {total - n_err}/{total} ok", flush=True)
 
 
 if __name__ == "__main__":

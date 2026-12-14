@@ -39,26 +39,44 @@ PROMPTS = {"v3_advisor": "v3_advisor zero-shot (same text as Qwen)",
 
 
 def build(dataset: str, manifest: Path, out: Path, allow_other_manifest: bool = False,
-          prompt: str = "v3_advisor") -> None:
+          prompt: str = "v3_advisor", protocol: str = "test", folds_csv: Path | None = None,
+          n_shots: int = 0, shot_seed: int = 0) -> None:
     sha = ms.sha256_file(manifest)
     if sha != ms.REFERENCE_MANIFEST_SHA256[dataset] and not allow_other_manifest:
         raise SystemExit(f"Manifest sha256 {sha[:12]} is not the {dataset} reference.")
     subjects = ms.load_subjects(dataset, manifest)
-    tasks = ms.build_tasks(dataset, subjects, 0, prompt, "test", n_shots=0)
+    shot_cap = None if n_shots < 0 else n_shots
+    if protocol == "folds":
+        if folds_csv is None:
+            raise SystemExit("--protocol folds requires --folds-csv.")
+        folds = ms.load_folds(folds_csv, dataset, subjects)
+        tasks = ms.build_fold_tasks(subjects, folds, shot_seed, n_shots=shot_cap)
+    else:
+        tasks = ms.build_tasks(dataset, subjects, shot_seed, prompt, "test", n_shots=shot_cap)
     rows = []
     for t in tasks:
-        assert not t["shots"]
+        if n_shots == 0 and t["shots"]:
+            raise AssertionError("Zero-shot build received non-empty shots.")
         system, user = ms.prompt_texts(dataset, t, prompt)
         tg = t["target"]
-        rows.append({"key": f"{dataset}_{tg['subject_id']}", "dataset": dataset, "subject_id": tg["subject_id"],
-                     "label": tg["label"], "score": tg.get("score"), "phq8": tg.get("phq8"), "prompt": prompt,
-                     "system": system, "user": user,
-                     "system_sha256": ms.sha256_text(system)})
-    if len({r["system_sha256"] for r in rows}) != 1:
-        raise AssertionError("Zero-shot prompts must share one system prompt.")
+        row = {"key": f"{dataset}_{tg['subject_id']}", "dataset": dataset, "subject_id": tg["subject_id"],
+               "label": tg["label"], "score": tg.get("score"), "phq8": tg.get("phq8"), "prompt": prompt,
+               "n_shots": len(t["shots"]), "shot_seed": shot_seed, "protocol": protocol,
+               "system": system, "user": user, "system_sha256": ms.sha256_text(system)}
+        if "fold" in t:
+            row["fold"] = t["fold"]
+        rows.append(row)
+    prefixes = {r["system_sha256"] for r in rows}
+    if protocol != "folds" and len(prefixes) != 1:
+        raise AssertionError("Non-fold prompts must share one system prompt.")
     out.write_text("".join(json.dumps(r) + "\n" for r in rows))
     meta = {"dataset": dataset, "n": len(rows), "manifest": str(manifest), "manifest_sha256": sha,
-            "system_sha256": rows[0]["system_sha256"], "prompt": PROMPTS[prompt]}
+            "protocol": protocol, "n_shots_arg": n_shots, "shot_seed": shot_seed,
+            "shots_min": min(r["n_shots"] for r in rows) if rows else 0,
+            "shots_max": max(r["n_shots"] for r in rows) if rows else 0,
+            "n_unique_prefixes": len(prefixes),
+            "system_sha256": rows[0]["system_sha256"] if len(prefixes) == 1 else sorted(prefixes),
+            "prompt": PROMPTS[prompt]}
     out.with_suffix(".meta.json").write_text(json.dumps(meta, indent=1))
     print(json.dumps(meta))
 
@@ -82,17 +100,33 @@ def parse(prompts: Path, raw_dir: Path, out_dir: Path) -> dict:
             pred, explanation = parse_answer(answer)
         extra = {} if r.get("prompt", "v3_advisor") != "zeroshot_phq8" else {
             "phq8": r.get("phq8"), "phq8_items": items, "phq8_total": sum(items) if items is not None else None}
+        if "fold" in r:
+            extra["fold"] = r["fold"]
+        if "n_shots" in r:
+            extra["n_shots"] = r["n_shots"]
         records.append({"subject_id": r["subject_id"], "label": r["label"], "score": r.get("score"), "pred": pred,
                         "pred_text": ms.LABEL_TEXT.get(pred, "INVALID"), "explanation": explanation,
                         "raw_answer": answer, "finish_reason": res["choices"][0].get("finish_reason"),
                         "usage": res.get("usage", {}), "seconds": res.get("_seconds"), **extra})
     (out_dir / "responses.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records))
     prompt = rows[0].get("prompt", "v3_advisor") if rows else "v3_advisor"
+    has_folds = bool(records) and all("fold" in x for x in records)
     m = {"dataset": rows[0]["dataset"] if rows else None, "model": "Kimi K3.1 Pro (no thinking, greedy)",
          "prompt": PROMPTS[prompt],
-         "aggregation": "pooled subject-level, one answer per subject (INVALID = wrong)",
+         "aggregation": ("fold-mean primary (5-fold CV) + pooled secondary" if has_folds
+                         else "pooled subject-level, one answer per subject (INVALID = wrong)"),
          **(ms.metrics(records) if records else {}), "complete": not missing, "missing": len(missing),
          "unfinished_answers": sum(x["finish_reason"] != "stop" for x in records)}
+    if has_folds:
+        by_fold: dict[int, list[dict]] = {}
+        for rec in records:
+            by_fold.setdefault(int(rec["fold"]), []).append(rec)
+        fold_metrics = {str(f): ms.metrics(recs) for f, recs in sorted(by_fold.items())}
+        m["per_fold"] = fold_metrics
+        for key in ("macro_f1", "pos_f1", "uar"):
+            vals = [fm[key] for fm in fold_metrics.values() if fm.get(key) is not None]
+            if vals:
+                m[f"fold_mean_{key}"] = round(sum(vals) / len(vals), 4)
     if prompt == "zeroshot_phq8" and records:  # threshold-free view, as in the Qwen runner
         tot = [x["phq8_total"] for x in records]
         m["n_phq8_total_missing"] = sum(t is None for t in tot)
@@ -121,13 +155,19 @@ def main(argv=None) -> None:
     b.add_argument("--out", type=Path, required=True)
     b.add_argument("--allow-other-manifest", action="store_true")
     b.add_argument("--prompt", choices=tuple(PROMPTS), default="v3_advisor")
+    b.add_argument("--protocol", choices=("test", "folds"), default="test")
+    b.add_argument("--folds-csv", type=Path, default=None)
+    b.add_argument("--n-shots", type=int, default=0,
+                   help="0 = zero-shot (default), -1 = all available shots, N > 0 = first N shots")
+    b.add_argument("--shot-seed", type=int, default=0)
     q = sub.add_parser("parse")
     q.add_argument("--prompts", type=Path, required=True)
     q.add_argument("--raw-dir", type=Path, required=True)
     q.add_argument("--out-dir", type=Path, required=True)
     a = p.parse_args(argv)
     if a.cmd == "build":
-        build(a.dataset, a.manifest, a.out, a.allow_other_manifest, a.prompt)
+        build(a.dataset, a.manifest, a.out, a.allow_other_manifest, a.prompt,
+              a.protocol, a.folds_csv, a.n_shots, a.shot_seed)
     else:
         m = parse(a.prompts, a.raw_dir, a.out_dir)
         print(json.dumps({k: v for k, v in m.items() if not isinstance(v, (dict, list))}))
