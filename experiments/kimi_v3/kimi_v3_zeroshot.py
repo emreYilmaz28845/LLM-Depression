@@ -34,7 +34,8 @@ from experiments.manyshot_claude.run_claude_manyshot import parse_items_answer  
 from experiments.manyshot_qwen_explain.prompt_v3 import parse_answer  # noqa: E402
 
 PROMPTS = {"v3_advisor": "v3_advisor zero-shot (same text as Qwen)",
-           "zeroshot_phq8": "zero-shot PHQ-8 items 0-3, label = item sum >= 10 (same text as Qwen zeroshot_phq8)"}
+           "zeroshot_phq8": "zero-shot PHQ-8 items 0-3, label = item sum >= 10 (same text as Qwen zeroshot_phq8)",
+           "v3_decide": "v3 zero-shot, decide only: no explanation requested (same text as Qwen v3_decide)"}
 
 
 def build(dataset: str, manifest: Path, out: Path, allow_other_manifest: bool = False,
