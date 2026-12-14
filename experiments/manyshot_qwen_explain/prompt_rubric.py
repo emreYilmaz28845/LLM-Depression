@@ -62,7 +62,15 @@ KIMI_YESNO_RUBRICS = {
     "tr_fold3": "ec012180c5b1ad6e88a953c2fe6ec7161a0f7581c3c17fbdf7ae8d7c33aa120e",
     "tr_fold4": "5f7380818473bdab5f8fb61db513ddc1c81a3c9c57373c2ea26b49a5a45c81d6",
 }
-KIMI_PROMPTS = ("rubric_kimi", "rubric_kimi_yesno")
+KIMI_TX_RUBRICS = {
+    "traindev": "13b9bc85a780fdf5a673cd28ddc712129f1722baa032ebda6842e41b79a48687",
+    "tr_fold0": "9883287f09243b55dc7f45e378652ba04510d3276fba25272b112a84e2b336ee",
+    "tr_fold1": "880eced33201ed0e43aae92a9ab9ec8a7209c70cc65faa2ca51a743adc9edebd",
+    "tr_fold2": "7bafd7e4da416fc35959629253b5f40b01c9b54106b91d9a19ea634a3b9ad3be",
+    "tr_fold3": "8997983300c211188d4dd47ccbab9a930ec5cd2bbf3845938a55358a0ae3f332",
+    "tr_fold4": "7e19d91a86fd1e8ca945dd9f0073a96e175b101a1efba725a3ab1bd5e77327e3",
+}
+KIMI_PROMPTS = ("rubric_kimi", "rubric_kimi_yesno", "rubric_kimi_tx")
 KIMI_DIR = Path(__file__).with_name("rubrics_kimi")
 # Allowed score range per criterion, as written in the rubric.
 CRITERIA_RANGE = {"C1": (0, 3), "C2": (0, 2), "C3": (0, 2), "C4": (0, 1), "C5": (0, 1), "C6": (0, 2),
@@ -85,7 +93,12 @@ def kimi_key(dataset: str, fold: int | None) -> str:
 def rubric_text(version: str = "rubric_v1", fold: int | None = None, dataset: str = "daic") -> str:
     if version in KIMI_PROMPTS:
         key = kimi_key(dataset, fold)
-        table, suffix = (KIMI_YESNO_RUBRICS, "_yesno") if version == "rubric_kimi_yesno" else (KIMI_RUBRICS, "")
+        if version == "rubric_kimi_yesno":
+            table, suffix = KIMI_YESNO_RUBRICS, "_yesno"
+        elif version == "rubric_kimi_tx":
+            table, suffix = KIMI_TX_RUBRICS, "_tx"
+        else:
+            table, suffix = KIMI_RUBRICS, ""
         if key not in table:
             raise ValueError(f"Kimi rubric {key}{suffix} is not pinned (needs the target's CV fold 0-4, or the file).")
         path, pinned = KIMI_DIR / f"{key}{suffix}.md", table[key]

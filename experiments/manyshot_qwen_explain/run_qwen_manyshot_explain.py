@@ -72,7 +72,7 @@ from experiments.manyshot_qwen_explain import ozy183, prompt_phq8_yesno, prompt_
 # v3_reject (C1, Cenk Hoca 2026-12-10) = v3_advisor with a third answer label "Can't tell"; binary example labels.
 PROMPTS = ("v3_advisor", "zeroshot_phq8", "rubric_v1", "v3_fourclass", "v3_exclude", "rubric_v2_fourclass",
            "rubric_v2_exclude", "rubric_kimi", "v3_reject", "v3_reject_lf", "v3_reject_v2", "zeroshot_phq8_yesno",
-           "rubric_kimi_yesno", "manyshot_phq8", "v3_decide")
+           "rubric_kimi_yesno", "rubric_kimi_tx", "manyshot_phq8", "v3_decide")
 # v3_decide (Cenk Hoca 2026-12-14): v3 zero-/many-shot text without the explanation request; answer {"label": ...} only.
 # zeroshot_phq8_yesno (Cenk Hoca 2026-12-10) = zeroshot_phq8 with Yes/No items instead of 0-3 (prompt_phq8_yesno.py).
 PHQ8_PROMPTS = ("zeroshot_phq8", "zeroshot_phq8_yesno")
@@ -80,8 +80,8 @@ PHQ8_PROMPTS = ("zeroshot_phq8", "zeroshot_phq8_yesno")
 # (same shots and order: DAIC 142 train+dev, Turkish LOPO 119). Examples carry only the binary label (Turkish has no
 # PHQ-8 items); the label rule stays item sum >= 10, fixed before the run (prompt_phq8_yesno.manyshot_phq8_system).
 REJECT_PROMPTS = ("v3_reject", "v3_reject_lf", "v3_reject_v2")  # _lf: label first + cost; _v2: explanation first + cost + "Can't tell" is acceptable
-RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude", "rubric_kimi", "rubric_kimi_yesno")
-KIMI_PROMPTS = ("rubric_kimi", "rubric_kimi_yesno")
+RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude", "rubric_kimi", "rubric_kimi_yesno", "rubric_kimi_tx")
+KIMI_PROMPTS = ("rubric_kimi", "rubric_kimi_yesno", "rubric_kimi_tx")
 MANYSHOT_VARIANT = {"v3_fourclass": "fourclass", "v3_exclude": "exclude"}
 FOURCLASS_PROMPTS = ("v3_fourclass", "rubric_v2_fourclass")
 
