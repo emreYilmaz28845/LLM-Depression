@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #SBATCH -J kimi-v3-zs
 #SBATCH -A etur92
-#SBATCH -q acc_debug
+#SBATCH -q acc_ehpc
 #SBATCH -t 02:00:00
 #SBATCH --nodes=8
 #SBATCH --ntasks-per-node=1
