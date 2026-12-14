@@ -702,7 +702,7 @@ def main(argv=None, generator_factory=None) -> None:
     subjects = load_subjects(args.dataset, args.manifest)
     fourclass_cv_cap = (args.prompt == "v3_fourclass" and args.protocol == "folds" and args.dataset == "daic"
                         and args.n_shots is not None and args.n_shots > 0)
-    if args.n_shots is not None and args.prompt not in ("v3_advisor",) + REJECT_PROMPTS and not fourclass_cv_cap:
+    if args.n_shots is not None and args.prompt not in ("v3_advisor", "v3_decide") + REJECT_PROMPTS and not fourclass_cv_cap:
         raise SystemExit("--n-shots needs --prompt v3_advisor or v3_reject (or v3_fourclass with N>0 for DAIC CV).")
     folds_protocol = args.protocol == "folds"
     if args.dataset in HARMONIZED_NAME and not folds_protocol:
