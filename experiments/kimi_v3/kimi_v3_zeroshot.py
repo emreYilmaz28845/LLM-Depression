@@ -40,7 +40,7 @@ PROMPTS = {"v3_advisor": "v3_advisor zero-shot (same text as Qwen)",
 
 def build(dataset: str, manifest: Path, out: Path, allow_other_manifest: bool = False,
           prompt: str = "v3_advisor", protocol: str = "test", folds_csv: Path | None = None,
-          n_shots: int = 0, shot_seed: int = 0) -> None:
+          n_shots: int = 0, shot_seed: int = 0, targets_split: str = "test") -> None:
     sha = ms.sha256_file(manifest)
     if sha != ms.REFERENCE_MANIFEST_SHA256[dataset] and not allow_other_manifest:
         raise SystemExit(f"Manifest sha256 {sha[:12]} is not the {dataset} reference.")
@@ -52,7 +52,7 @@ def build(dataset: str, manifest: Path, out: Path, allow_other_manifest: bool = 
         folds = ms.load_folds(folds_csv, dataset, subjects)
         tasks = ms.build_fold_tasks(subjects, folds, shot_seed, n_shots=shot_cap)
     else:
-        tasks = ms.build_tasks(dataset, subjects, shot_seed, prompt, "test", n_shots=shot_cap)
+        tasks = ms.build_tasks(dataset, subjects, shot_seed, prompt, targets_split, n_shots=shot_cap)
     rows = []
     for t in tasks:
         if n_shots == 0 and t["shots"]:
@@ -160,6 +160,7 @@ def main(argv=None) -> None:
     b.add_argument("--n-shots", type=int, default=0,
                    help="0 = zero-shot (default), -1 = all available shots, N > 0 = first N shots")
     b.add_argument("--shot-seed", type=int, default=0)
+    b.add_argument("--targets", choices=("test", "traindev"), default="test")
     q = sub.add_parser("parse")
     q.add_argument("--prompts", type=Path, required=True)
     q.add_argument("--raw-dir", type=Path, required=True)
@@ -167,7 +168,7 @@ def main(argv=None) -> None:
     a = p.parse_args(argv)
     if a.cmd == "build":
         build(a.dataset, a.manifest, a.out, a.allow_other_manifest, a.prompt,
-              a.protocol, a.folds_csv, a.n_shots, a.shot_seed)
+              a.protocol, a.folds_csv, a.n_shots, a.shot_seed, a.targets)
     else:
         m = parse(a.prompts, a.raw_dir, a.out_dir)
         print(json.dumps({k: v for k, v in m.items() if not isinstance(v, (dict, list))}))

@@ -42,7 +42,8 @@ until curl -sf http://127.0.0.1:8000/health > /dev/null; do
 done
 log "server healthy after $(( $(date +%s) - T0 )) s"
 REMAIN=$(( 7200 - ($(date +%s) - T0) - 600 ))
-kexec python3 "$CODE/experiments/kimi_v3/kimi_chat_client.py" --prompts "$RUN/prompts_daic.jsonl" "$RUN/prompts_turkish.jsonl" \
+PROMPT_FILES=(${PROMPTS:-"$RUN/prompts_daic.jsonl" "$RUN/prompts_turkish.jsonl"})
+kexec python3 "$CODE/experiments/kimi_v3/kimi_chat_client.py" --prompts "${PROMPT_FILES[@]}" \
   --raw-dir "$RUN/raw" --max-tokens "${MAX_TOKENS:-2048}" --workers "${WORKERS:-32}" --timeout "$REMAIN"
 log "client rc=$? total $(( $(date +%s) - T0 )) s"
 exit 0
