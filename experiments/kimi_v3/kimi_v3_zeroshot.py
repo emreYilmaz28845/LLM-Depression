@@ -89,6 +89,9 @@ def _load_fold_map(folds_csv: Path, dataset: str) -> dict[str, int]:
             ds = (row.get("dataset") or "").strip().lower()
             if ds and ds != dataset.lower():
                 continue
+            role = (row.get("role") or "").strip().lower()
+            if role and role != "test":
+                continue
             sid = str(row.get("subject_id") or row.get("patient_id") or "").strip()
             fld = row.get("fold")
             if sid and fld is not None and str(fld).strip() != "":
@@ -142,7 +145,7 @@ def parse(prompts: Path, raw_dir: Path, out_dir: Path, model_name: str = "Kimi K
             by_fold.setdefault(int(rec["fold"]), []).append(rec)
         fold_metrics = {str(f): ms.metrics(recs) for f, recs in sorted(by_fold.items())}
         m["per_fold"] = fold_metrics
-        for key in ("macro_f1", "pos_f1", "uar"):
+        for key in ("macro_f1", "positive_f1", "uar"):
             vals = [fm[key] for fm in fold_metrics.values() if fm.get(key) is not None]
             if vals:
                 m[f"fold_mean_{key}"] = round(sum(vals) / len(vals), 4)
