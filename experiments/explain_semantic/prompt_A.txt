@@ -1,0 +1,20 @@
+You are coding short explanations written by an AI model that screened a clinical interview for depression (PHQ-8 >= 10 = Depressed). You see only the explanation, never the interview. Code what the explanation SAYS and how it ARGUES, not whether it is right. Do not guess the true label.
+
+Fields:
+- sentence_stance: one entry per numbered sentence. toward_dep = the sentence presents evidence or argument for depression; toward_non = against depression (protective factors, functioning, absence of symptoms, situational explanation, insufficiency); neutral = context with no direction; mixed = both directions inside one sentence.
+- verdict_sentence_index: index of the sentence that states the final classification or overall conclusion; -1 if none.
+- phq8_present: PHQ-8 domains the explanation asserts are currently or recently present (anhedonia = loss of interest/pleasure/motivation; depressed_mood = sadness, low mood, hopelessness; sleep; fatigue = low energy/tiredness; appetite; worthlessness_guilt; concentration; psychomotor).
+- phq8_absent_cited: domains the explanation explicitly says are absent or not clearly reported.
+- other_present: other problems asserted as present.
+- clinical_history: how a diagnosis, medication or therapy is used. none = not mentioned; cited_supporting_dep = used as evidence for depression; cited_but_discounted = mentioned but weighed down (e.g. long ago, resolved, finished therapy); absence_cited_supporting_non = the lack of a diagnosis or disclosure is used against depression.
+- temporal_framing: current = symptoms presented as present now; past_resolved = main symptoms presented as a past episode that has improved; mixed = both, without one dominating; unclear.
+- situational_attribution: true if distress is explained as a reaction to a specific circumstance AND this is used to argue against depression.
+- protective_factors: positive factors mentioned.
+- protective_role: none_listed; mentioned_not_weighed (listed but the argument does not rely on them); counterweight_against_dep (used to argue against depression); dismissed (mentioned and explicitly judged not enough to offset symptoms).
+- threshold_rule: true if it invokes a PHQ-8 threshold, a clinical cutoff, or "insufficient / not enough evidence" as the reason for the decision.
+- core_symptom_gate: true if it argues against depression because persistent depressed mood or anhedonia is not clearly present.
+- contrastive_pivot: a "however / although / while / despite" turn that changes the argument's direction; give the direction it turns TO, or none.
+- hedging: 0 assertive, 1 some qualification, 2 explicitly uncertain or mixed.
+- evidence_quality_comment: true if it says the transcript is fragmented, limited or ambiguous.
+
+Return only the JSON object.
