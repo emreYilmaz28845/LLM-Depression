@@ -138,13 +138,41 @@ def run(pass_name: str, out_name: str, subset: int | None = None, workers: int =
     print(f"{out_name}: done ({len(done) + len(todo)} items)")
 
 
+def export_human(n: int = 30) -> None:
+    """Blinded sheet for manual coding: all flipped items + random stable items, shuffled."""
+    import csv
+    key = {json.loads(l)["item_id"]: json.loads(l) for l in open(OUT / "key.jsonl")}
+    items = {json.loads(l)["item_id"]: json.loads(l) for l in open(OUT / "items.jsonl")}
+    flip = set()
+    for s in SETTINGS:
+        E = {str(r["subject_id"]): r["pred"] for r in map(json.loads, open(RAW / f"{s}_explain.jsonl"))}
+        D = {str(r["subject_id"]): r["pred"] for r in map(json.loads, open(RAW / f"{s}_decide.jsonl"))}
+        flip |= {i for i, k in key.items() if k["setting"] == s and E[k["subject_id"]] != D[k["subject_id"]]}
+    rng = random.Random(30)
+    rest = sorted(set(items) - flip)
+    pick = sorted(flip) + rng.sample(rest, n - len(flip))
+    rng.shuffle(pick)
+    cols = ["implied_label (Depressed/Non-depressed, from evidence only, ignore conclusion)", "threshold_rule (0/1)",
+            "core_symptom_gate (0/1)", "clinical_history (none/cited_supporting_dep/cited_but_discounted/absence_cited_supporting_non)",
+            "protective_role (none_listed/mentioned_not_weighed/counterweight_against_dep/dismissed)",
+            "temporal_framing (current/past_resolved/mixed/unclear)"]
+    with open(OUT / "human_coding_sheet.csv", "w", newline="") as f:
+        w = csv.writer(f); w.writerow(["item_id", "explanation"] + cols)
+        for i in pick:
+            w.writerow([i, " ".join(items[i]["sentences"])] + [""] * len(cols))
+    print(f"human sheet: {len(pick)} items ({len(flip)} flips)")
+
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("step", choices=["prepare", "code", "rerun"])
+    ap.add_argument("step", choices=["prepare", "code", "rerun", "export_human"])
     a = ap.parse_args()
     if a.step == "prepare":
         prepare()
     elif a.step == "code":
         run("A", "coded_A.jsonl"); run("B", "coded_B.jsonl")
-    else:
+    elif a.step == "rerun":
         run("A", "coded_A_rerun.jsonl", subset=30)
+    else:
+        export_human()
