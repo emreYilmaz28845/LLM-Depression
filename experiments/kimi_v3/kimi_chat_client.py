@@ -11,11 +11,13 @@ import urllib.request
 from pathlib import Path
 
 
-def call(url: str, model: str, row: dict, max_tokens: int, thinking: bool, timeout: int) -> dict:
+def call(url: str, model: str, row: dict, max_tokens: int, thinking: bool, timeout: int,
+         thinking_key: str = "thinking") -> dict:
     body = {"model": model, "messages": [{"role": "system", "content": row["system"]},
                                          {"role": "user", "content": row["user"]}],
-            "temperature": 0.0, "seed": 0, "max_tokens": max_tokens,
-            "chat_template_kwargs": {"thinking": thinking}}
+            "temperature": 0.0, "seed": 0, "max_tokens": max_tokens}
+    if thinking_key and thinking_key.lower() != "none":
+        body["chat_template_kwargs"] = {thinking_key: thinking}
     req = urllib.request.Request(url + "/v1/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     t0 = time.time()
@@ -30,7 +32,7 @@ def one(row: dict, raw: Path, a) -> str:
     if out.exists():
         return f"{row['key']}: skip"
     try:
-        res = call(a.url, a.model, row, a.max_tokens, a.thinking, a.timeout)
+        res = call(a.url, a.model, row, a.max_tokens, a.thinking, a.timeout, a.thinking_key)
     except Exception as e:  # noqa: BLE001
         (raw / f"{row['key']}.error.txt").write_text(repr(e))
         return f"{row['key']}: ERROR {type(e).__name__}"
@@ -90,13 +92,19 @@ def main(argv=None) -> None:
     ap.add_argument("--model", default="kimi-k31-pro")
     ap.add_argument("--max-tokens", type=int, default=2048)
     ap.add_argument("--thinking", action="store_true")
+    ap.add_argument("--thinking-key", default="thinking",
+                    help="chat_template_kwargs key for thinking toggle (e.g. thinking, enable_thinking, or none)")
     ap.add_argument("--workers", type=int, default=64)
     ap.add_argument("--timeout", type=int, default=5400)
     ap.add_argument("--warm-prefix", action="store_true",
                     help="Group by system_sha256 and send the first uncached request per group alone before fanning out")
+    ap.add_argument("--limit", type=int, default=0,
+                    help="If > 0, only run the first N prompts (useful for smoke tests)")
     a = ap.parse_args(argv)
     a.raw_dir.mkdir(parents=True, exist_ok=True)
     rows = [json.loads(x) for p in a.prompts for x in p.read_text().splitlines() if x.strip()]
+    if a.limit > 0:
+        rows = rows[:a.limit]
     if len({r["key"] for r in rows}) != len(rows):
         raise SystemExit("Duplicate prompt keys.")
     print(f"{len(rows)} prompts, {a.workers} workers, thinking={a.thinking}, max_tokens={a.max_tokens}, "

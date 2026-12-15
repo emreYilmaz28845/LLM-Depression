@@ -81,8 +81,25 @@ def build(dataset: str, manifest: Path, out: Path, allow_other_manifest: bool = 
     print(json.dumps(meta))
 
 
-def parse(prompts: Path, raw_dir: Path, out_dir: Path) -> dict:
+def _load_fold_map(folds_csv: Path, dataset: str) -> dict[str, int]:
+    import csv
+    out: dict[str, int] = {}
+    with folds_csv.open(newline="") as f:
+        for row in csv.DictReader(f):
+            ds = (row.get("dataset") or "").strip().lower()
+            if ds and ds != dataset.lower():
+                continue
+            sid = str(row.get("subject_id") or row.get("patient_id") or "").strip()
+            fld = row.get("fold")
+            if sid and fld is not None and str(fld).strip() != "":
+                out[sid] = int(fld)
+    return out
+
+
+def parse(prompts: Path, raw_dir: Path, out_dir: Path, model_name: str = "Kimi K3.1 Pro (no thinking, greedy)",
+          folds_csv: Path | None = None) -> dict:
     rows = [json.loads(x) for x in prompts.read_text().splitlines() if x.strip()]
+    fold_map = _load_fold_map(folds_csv, rows[0]["dataset"]) if (folds_csv and rows) else {}
     out_dir.mkdir(parents=True, exist_ok=True)
     records, missing = [], []
     for r in rows:
@@ -102,6 +119,8 @@ def parse(prompts: Path, raw_dir: Path, out_dir: Path) -> dict:
             "phq8": r.get("phq8"), "phq8_items": items, "phq8_total": sum(items) if items is not None else None}
         if "fold" in r:
             extra["fold"] = r["fold"]
+        elif str(r["subject_id"]) in fold_map:
+            extra["fold"] = fold_map[str(r["subject_id"])]
         if "n_shots" in r:
             extra["n_shots"] = r["n_shots"]
         records.append({"subject_id": r["subject_id"], "label": r["label"], "score": r.get("score"), "pred": pred,
@@ -111,7 +130,7 @@ def parse(prompts: Path, raw_dir: Path, out_dir: Path) -> dict:
     (out_dir / "responses.jsonl").write_text("".join(json.dumps(x) + "\n" for x in records))
     prompt = rows[0].get("prompt", "v3_advisor") if rows else "v3_advisor"
     has_folds = bool(records) and all("fold" in x for x in records)
-    m = {"dataset": rows[0]["dataset"] if rows else None, "model": "Kimi K3.1 Pro (no thinking, greedy)",
+    m = {"dataset": rows[0]["dataset"] if rows else None, "model": model_name,
          "prompt": PROMPTS[prompt],
          "aggregation": ("fold-mean primary (5-fold CV) + pooled secondary" if has_folds
                          else "pooled subject-level, one answer per subject (INVALID = wrong)"),
@@ -140,7 +159,7 @@ def parse(prompts: Path, raw_dir: Path, out_dir: Path) -> dict:
             m["n_spearman"] = len(pairs)
     (out_dir / "metrics.json").write_text(json.dumps(m, indent=1))
     (out_dir / "run_info.json").write_text(json.dumps({
-        "experiment": f"Kimi K3.1 Pro, {PROMPTS[prompt]}", "prompts": str(prompts),
+        "experiment": f"{model_name}, {PROMPTS[prompt]}", "prompts": str(prompts),
         "system_sha256": rows[0]["system_sha256"] if rows else None, "raw_dir": str(raw_dir),
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}, indent=1))
     return m
@@ -165,12 +184,15 @@ def main(argv=None) -> None:
     q.add_argument("--prompts", type=Path, required=True)
     q.add_argument("--raw-dir", type=Path, required=True)
     q.add_argument("--out-dir", type=Path, required=True)
+    q.add_argument("--model-name", default="Kimi K3.1 Pro (no thinking, greedy)")
+    q.add_argument("--folds-csv", type=Path, default=None,
+                   help="Optional fold_assignments.csv to attach fold labels if prompts lack them")
     a = p.parse_args(argv)
     if a.cmd == "build":
         build(a.dataset, a.manifest, a.out, a.allow_other_manifest, a.prompt,
               a.protocol, a.folds_csv, a.n_shots, a.shot_seed, a.targets)
     else:
-        m = parse(a.prompts, a.raw_dir, a.out_dir)
+        m = parse(a.prompts, a.raw_dir, a.out_dir, model_name=a.model_name, folds_csv=a.folds_csv)
         print(json.dumps({k: v for k, v in m.items() if not isinstance(v, (dict, list))}))
 
 
