@@ -3,6 +3,7 @@ import json
 from experiments.kimi_v3 import analyze_explain_hurts as aeh
 from experiments.kimi_v3 import analyze_phq8_item_accuracy as aph
 from experiments.kimi_v3 import analyze_reject_band as arb
+from experiments.kimi_v3 import analyze_reject_band_baselines as arbb
 
 
 def test_analyze_phq8_item_accuracy_smoke(tmp_path):
@@ -49,3 +50,30 @@ def test_analyze_reject_band_and_cascade():
     casc = {"1": {"phq8_total": 2}, "2": {"phq8_total": 6}, "3": {"phq8_total": 12}, "4": {"phq8_total": 16}}
     res = arb.analyze_band_and_cascade(gold, prim, casc, lo=7, hi=9)
     assert res["abstained"] == 2 and res["decided"]["macro_f1"] == 1.0 and res["cascade_full"]["macro_f1"] == 1.0
+
+
+def test_analyze_reject_band_baselines_and_bootstrap():
+    phq = {
+        "1": {"subject_id": "1", "label": 0, "phq8_total": 1},
+        "2": {"subject_id": "2", "label": 0, "phq8_total": 3},
+        "3": {"subject_id": "3", "label": 1, "phq8_total": 8},
+        "4": {"subject_id": "4", "label": 1, "phq8_total": 9},
+        "5": {"subject_id": "5", "label": 1, "phq8_total": 11},
+        "6": {"subject_id": "6", "label": 1, "phq8_total": 16},
+    }
+    v3 = {
+        "1": {"subject_id": "1", "label": 0, "pred": 0, "label_logprob": {"Depressed": -5.0, "Non-depressed": -0.01}},
+        "2": {"subject_id": "2", "label": 0, "pred": 0, "label_logprob": {"Depressed": -4.0, "Non-depressed": -0.02}},
+        "3": {"subject_id": "3", "label": 1, "pred": 0, "label_logprob": {"Depressed": -1.0, "Non-depressed": -0.5}},
+        "4": {"subject_id": "4", "label": 1, "pred": 0, "label_logprob": {"Depressed": -0.8, "Non-depressed": -0.6}},
+        "5": {"subject_id": "5", "label": 1, "pred": 1, "label_logprob": {"Depressed": -0.02, "Non-depressed": -4.5}},
+        "6": {"subject_id": "6", "label": 1, "pred": 1, "label_logprob": {"Depressed": -0.01, "Non-depressed": -6.0}},
+    }
+    r1 = arbb.analyze_run("toy", phq, v3, band=(7, 9), train_best_t=8)
+    r2 = arbb.analyze_run("toy", phq, v3, band=(7, 9), train_best_t=8)
+    assert r1 == r2
+    assert r1["band_decided"]["macro_f1"] == 1.0
+    assert r1["abstained"] == 2 and r1["decided"] == 4
+    ci = r1["band_vs_symmetric_at_matched_cov"]["delta_macro_f1_ci95"]
+    assert len(ci) == 2 and ci[0] <= ci[1]
+    assert "band_minus_v3_pred" in r1["v3_logprob_baselines"]["abs_sum_logodds"]
