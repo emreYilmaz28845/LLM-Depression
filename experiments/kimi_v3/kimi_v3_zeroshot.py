@@ -35,7 +35,9 @@ from experiments.manyshot_qwen_explain.prompt_v3 import parse_answer  # noqa: E4
 
 PROMPTS = {"v3_advisor": "v3_advisor zero-shot (same text as Qwen)",
            "zeroshot_phq8": "zero-shot PHQ-8 items 0-3, label = item sum >= 10 (same text as Qwen zeroshot_phq8)",
+           "manyshot_phq8": "many-shot PHQ-8 items 0-3, label = item sum >= 10 (same text as Qwen manyshot_phq8)",
            "v3_decide": "v3 zero-shot, decide only: no explanation requested (same text as Qwen v3_decide)"}
+PHQ8_ITEM_PROMPTS = {"zeroshot_phq8", "manyshot_phq8"}
 
 
 def build(dataset: str, manifest: Path, out: Path, allow_other_manifest: bool = False,
@@ -46,7 +48,28 @@ def build(dataset: str, manifest: Path, out: Path, allow_other_manifest: bool = 
         raise SystemExit(f"Manifest sha256 {sha[:12]} is not the {dataset} reference.")
     subjects = ms.load_subjects(dataset, manifest)
     shot_cap = None if n_shots < 0 else n_shots
-    if protocol == "folds":
+    if protocol == "traindev-folds":
+        if dataset != "daic":
+            raise SystemExit("--protocol traindev-folds is DAIC only.")
+        if folds_csv is None:
+            raise SystemExit("--protocol traindev-folds requires --folds-csv.")
+        fsha = ms.sha256_file(folds_csv)
+        if fsha != ms.DAIC_TRAINDEV142_FOLDS_SHA256 and not allow_other_manifest:
+            raise SystemExit(f"Fold file sha256 {fsha[:12]} is not the traindev142 reference.")
+        td_subjects = {sid: s for sid, s in subjects.items() if s["split"] in ms.DAIC_SHOT_SPLITS}
+        folds = ms.load_folds(folds_csv, dataset, td_subjects)
+        tasks = ms.build_fold_tasks(td_subjects, folds, shot_seed, n_shots=shot_cap)
+    elif protocol == "nested-pairs":
+        if dataset != "turkish":
+            raise SystemExit("--protocol nested-pairs is Turkish only.")
+        if folds_csv is None:
+            raise SystemExit("--protocol nested-pairs requires --folds-csv.")
+        fsha = ms.sha256_file(folds_csv)
+        if fsha != ms.REFERENCE_FOLDS_SHA256 and not allow_other_manifest:
+            raise SystemExit(f"Fold file sha256 {fsha[:12]} is not the Turkish reference folds.")
+        folds = ms.load_folds(folds_csv, dataset, subjects)
+        tasks = ms.build_nested_pair_tasks(subjects, folds, shot_seed, n_shots=shot_cap)
+    elif protocol == "folds":
         if folds_csv is None:
             raise SystemExit("--protocol folds requires --folds-csv.")
         folds = ms.load_folds(folds_csv, dataset, subjects)
@@ -59,15 +82,18 @@ def build(dataset: str, manifest: Path, out: Path, allow_other_manifest: bool = 
             raise AssertionError("Zero-shot build received non-empty shots.")
         system, user = ms.prompt_texts(dataset, t, prompt)
         tg = t["target"]
-        row = {"key": f"{dataset}_{tg['subject_id']}", "dataset": dataset, "subject_id": tg["subject_id"],
+        key = (f"{dataset}_{tg['subject_id']}_out{t['outer_fold']}"
+               if protocol == "nested-pairs" else f"{dataset}_{tg['subject_id']}")
+        row = {"key": key, "dataset": dataset, "subject_id": tg["subject_id"],
                "label": tg["label"], "score": tg.get("score"), "phq8": tg.get("phq8"), "prompt": prompt,
                "n_shots": len(t["shots"]), "shot_seed": shot_seed, "protocol": protocol,
                "system": system, "user": user, "system_sha256": ms.sha256_text(system)}
-        if "fold" in t:
-            row["fold"] = t["fold"]
+        for extra_k in ("fold", "inner_fold", "outer_fold", "pair", "task_key"):
+            if extra_k in t:
+                row[extra_k] = t[extra_k]
         rows.append(row)
     prefixes = {r["system_sha256"] for r in rows}
-    if protocol != "folds" and len(prefixes) != 1:
+    if protocol not in ("folds", "traindev-folds", "nested-pairs") and len(prefixes) != 1:
         raise AssertionError("Non-fold prompts must share one system prompt.")
     out.write_text("".join(json.dumps(r) + "\n" for r in rows))
     meta = {"dataset": dataset, "n": len(rows), "manifest": str(manifest), "manifest_sha256": sha,
@@ -114,18 +140,20 @@ def parse(prompts: Path, raw_dir: Path, out_dir: Path, model_name: str = "Kimi K
         msg = res["choices"][0]["message"]
         answer = (msg.get("content") or "").strip()
         items = None
-        if r.get("prompt", "v3_advisor") == "zeroshot_phq8":
+        is_phq8 = r.get("prompt", "v3_advisor") in PHQ8_ITEM_PROMPTS
+        if is_phq8:
             pred, explanation, items = parse_items_answer(answer)
         else:
             pred, explanation = parse_answer(answer)
-        extra = {} if r.get("prompt", "v3_advisor") != "zeroshot_phq8" else {
+        extra = {} if not is_phq8 else {
             "phq8": r.get("phq8"), "phq8_items": items, "phq8_total": sum(items) if items is not None else None}
         if "fold" in r:
             extra["fold"] = r["fold"]
         elif str(r["subject_id"]) in fold_map:
             extra["fold"] = fold_map[str(r["subject_id"])]
-        if "n_shots" in r:
-            extra["n_shots"] = r["n_shots"]
+        for extra_k in ("inner_fold", "outer_fold", "pair", "task_key", "n_shots"):
+            if extra_k in r:
+                extra[extra_k] = r[extra_k]
         records.append({"subject_id": r["subject_id"], "label": r["label"], "score": r.get("score"), "pred": pred,
                         "pred_text": ms.LABEL_TEXT.get(pred, "INVALID"), "explanation": explanation,
                         "raw_answer": answer, "finish_reason": res["choices"][0].get("finish_reason"),
@@ -149,7 +177,7 @@ def parse(prompts: Path, raw_dir: Path, out_dir: Path, model_name: str = "Kimi K
             vals = [fm[key] for fm in fold_metrics.values() if fm.get(key) is not None]
             if vals:
                 m[f"fold_mean_{key}"] = round(sum(vals) / len(vals), 4)
-    if prompt == "zeroshot_phq8" and records:  # threshold-free view, as in the Qwen runner
+    if prompt in PHQ8_ITEM_PROMPTS and records:  # threshold-free view, as in the Qwen runner
         tot = [x["phq8_total"] for x in records]
         m["n_phq8_total_missing"] = sum(t is None for t in tot)
         if None not in tot and len({x["label"] for x in records}) == 2:
@@ -177,7 +205,7 @@ def main(argv=None) -> None:
     b.add_argument("--out", type=Path, required=True)
     b.add_argument("--allow-other-manifest", action="store_true")
     b.add_argument("--prompt", choices=tuple(PROMPTS), default="v3_advisor")
-    b.add_argument("--protocol", choices=("test", "folds"), default="test")
+    b.add_argument("--protocol", choices=("test", "folds", "traindev-folds", "nested-pairs"), default="test")
     b.add_argument("--folds-csv", type=Path, default=None)
     b.add_argument("--n-shots", type=int, default=0,
                    help="0 = zero-shot (default), -1 = all available shots, N > 0 = first N shots")
