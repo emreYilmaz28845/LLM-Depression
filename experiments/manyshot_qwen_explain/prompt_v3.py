@@ -70,8 +70,8 @@ FOURCLASS_FORMAT = (
 
 def system_prompt(dataset: str, variant: str | None = None) -> str:
     """Instructions only (the shot block is appended after them). ``variant``: OZY-183 (DAIC only)."""
-    if variant is not None and dataset != "daic":
-        raise ValueError("OZY-183 variants are DAIC only (PHQ-8 band).")
+    if variant is not None and dataset != "daic" and not (dataset == "turkish" and variant == "fourclass"):
+        raise ValueError("OZY-183 variants are DAIC only, except fourclass for Turkish (BDI-II band).")
     answer_format = (
         "Answer with exactly one JSON object and nothing else, with the explanation first:\n"
         '{"explanation": "<3-6 sentences>", "label": "Depressed" or "Non-depressed"}\n'
@@ -82,7 +82,7 @@ def system_prompt(dataset: str, variant: str | None = None) -> str:
         + DATASET_CONTEXT[dataset] + "\n\n"
         "You will first see numbered labelled examples: transcripts of other participants of this "
         "study, each followed by that participant's true label. "
-        + (ozy183.note(variant) + " " if variant else "")
+        + (ozy183.note(variant, dataset) + " " if variant else "")
         + "Then classify the final participant.\n\n"
         + ADVISOR_SENTENCE + "\n\n"
         + answer_format
@@ -101,6 +101,35 @@ def system_prompt_zeroshot(dataset: str) -> str:
         "Answer with exactly one JSON object and nothing else, with the explanation first:\n"
         '{"explanation": "<3-6 sentences>", "label": "Depressed" or "Non-depressed"}'
     )
+
+
+DECIDE_FORMAT = ('Answer with exactly one JSON object and nothing else:\n'
+                 '{"label": "Depressed" or "Non-depressed"}')
+
+
+def system_prompt_decide(dataset: str, n_shots: int) -> str:
+    """Decide-only twin of the v3 prompts (v3_decide, Cenk Hoca 2026-12-14: "explain and decide" vs "decide"):
+    the same text with only the request for an explanation and the explanation field removed. Zero-shot drops
+    "Explain your answer."; many-shot keeps "Base your answer on the examples in the prompt." and drops
+    "and explain your answer" and the line about referring to examples by number."""
+    explain_fmt = ('Answer with exactly one JSON object and nothing else, with the explanation first:\n'
+                   '{"explanation": "<3-6 sentences>", "label": "Depressed" or "Non-depressed"}')
+    if n_shots == 0:
+        base = system_prompt_zeroshot(dataset)
+        out = base.replace("Explain your answer.\n\n", "").replace(explain_fmt, DECIDE_FORMAT)
+    else:
+        base = system_prompt(dataset)
+        out = (base.replace(ADVISOR_SENTENCE, "Base your answer on the examples in the prompt.")
+               .replace(explain_fmt + "\nYou may refer to the labelled examples by their number.", DECIDE_FORMAT))
+    if "xplain" in out or "explanation" in out or DECIDE_FORMAT not in out:
+        raise AssertionError("decide-only prompt still asks for an explanation")
+    return out
+
+
+def system_with_shots_decide(dataset: str, shots: list[dict]) -> str:
+    if not shots:
+        return system_prompt_decide(dataset, 0)
+    return system_prompt_decide(dataset, len(shots)) + "\n\n" + shot_block(shots)
 
 
 def shot_block(shots: list[dict], variant: str | None = None) -> str:
@@ -164,3 +193,87 @@ def cited_examples(explanation: str) -> list[int]:
 
 
 LABEL_VALUE_START = re.compile(r'"label"\s*:\s*"')
+
+
+# --------------------------------------------------------------------------- reject option (C1)
+# Cenk Hoca, 2026-12-10: the model must be able to say "I don't know" (reject option). Same v3 prompt and the same
+# binary example labels (no PHQ band is shown, unlike v3_fourclass), only the answer adds a third label. The
+# instruction is neutral: it does not mention the cut-off, so a "Can't tell" near PHQ 8-12 is the model's own signal.
+REJECT_TEXT = "Can't tell"
+REJECT_RULE = (f'If the transcript does not give you enough evidence to choose between Depressed and Non-depressed, '
+               f'answer "{REJECT_TEXT}" instead of guessing.')
+REJECT_FORMAT = (
+    "Answer with exactly one JSON object and nothing else, with the explanation first:\n"
+    f'{{"explanation": "<3-6 sentences>", "label": "Depressed" or "Non-depressed" or "{REJECT_TEXT}"}}\n'
+    + REJECT_RULE
+)
+
+
+# v3_reject_lf (2026-12-12): v3_reject gave 0/47 "Can't tell" at 0 and 142 shots; the hedging stayed inside the
+# explanation and the label followed it. Here the label comes BEFORE the explanation and the prompt states the cost
+# of a wrong label. Still no cut-off or band hint: "Can't tell" means too little evidence, not a borderline score.
+REJECT_COST = 'A wrong label is worse than answering "Can\'t tell".'
+REJECT_FORMAT_LF = (
+    "Answer with exactly one JSON object and nothing else, with the label first:\n"
+    f'{{"label": "Depressed" or "Non-depressed" or "{REJECT_TEXT}", "explanation": "<3-6 sentences>"}}\n'
+    + REJECT_RULE + " " + REJECT_COST
+)
+
+
+# v3_reject_v2 (2026-12-13, user): explanation first as in v3_reject (Cenk Hoca: asking for an explanation but
+# reading the label first is inconsistent), plus the cost sentence and an explicit statement that "Can't tell" is an
+# acceptable answer. Still no cut-off or band hint.
+REJECT_ENCOURAGE = (f'"{REJECT_TEXT}" is an acceptable and expected answer. Use it whenever the evidence does not '
+                    f'clearly support one label.')
+REJECT_FORMAT_V2 = REJECT_FORMAT + " " + REJECT_COST + " " + REJECT_ENCOURAGE
+
+
+def system_prompt_reject(dataset: str, n_shots: int, label_first: bool = False, v2: bool = False) -> str:
+    """v3_advisor (n_shots > 0) or its zero-shot twin (n_shots == 0) with the reject label added.
+    ``label_first``: v3_reject_lf answer format (label before explanation, cost of a wrong label stated).
+    ``v2``: v3_reject_v2 (explanation first, cost sentence, "Can't tell" stated as acceptable)."""
+    if label_first and v2:
+        raise ValueError("label_first and v2 are separate prompts.")
+    fmt = REJECT_FORMAT_LF if label_first else REJECT_FORMAT_V2 if v2 else REJECT_FORMAT
+    if n_shots == 0:
+        return (
+            "You are assisting a research study on depression screening from interview transcripts. "
+            + DATASET_CONTEXT[dataset] + "\n\n"
+            "Classify the participant whose transcript follows.\n\n"
+            "Explain your answer.\n\n"
+            + fmt
+        )
+    return (
+        "You are assisting a research study on depression screening from interview transcripts. "
+        + DATASET_CONTEXT[dataset] + "\n\n"
+        "You will first see numbered labelled examples: transcripts of other participants of this "
+        "study, each followed by that participant's true label. Then classify the final participant.\n\n"
+        + ADVISOR_SENTENCE + "\n\n"
+        + fmt + "\n"
+        "You may refer to the labelled examples by their number."
+    )
+
+
+def system_with_shots_reject(dataset: str, shots: list[dict], label_first: bool = False, v2: bool = False) -> str:
+    sys_text = system_prompt_reject(dataset, len(shots), label_first, v2)
+    return sys_text + "\n\n" + shot_block(shots) if shots else sys_text
+
+
+def parse_answer_reject(text: str) -> tuple[int | None, str, bool]:
+    """(label, explanation, abstained) from the last JSON object with a valid label; label None if abstained or
+    INVALID (abstained=False then). A trailing comma before the closing brace is tolerated: with the label first
+    (v3_reject_lf) Qwen sometimes writes '"explanation": "...",\n}' (5/47 at 142 shots)."""
+    for m in reversed(list(re.finditer(r"\{.*?\}", text, flags=re.S))):
+        try:
+            obj = json.loads(re.sub(r",\s*\}$", "}", m.group(0)))
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        raw = str(obj.get("label", "")).strip().lower().replace("’", "'")
+        if raw in (REJECT_TEXT.lower(), "cannot tell", "can not tell"):
+            return None, str(obj.get("explanation", "")).strip(), True
+        label = TEXT_LABEL.get(raw)
+        if label is not None:
+            return label, str(obj.get("explanation", "")).strip(), False
+    return None, "", False

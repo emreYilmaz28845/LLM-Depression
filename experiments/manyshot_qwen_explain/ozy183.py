@@ -20,6 +20,9 @@ from pathlib import Path
 
 VARIANTS = ("fourclass", "exclude")
 BAND = (8, 12)  # PHQ-8 total, inclusive: not confident
+# Turkish (2026-12-08): BDI-II cut-off 17, same +-2 raw points as DAIC -> 15-19 (27/120 = 22%; DAIC 40/189 = 21%).
+# Turkish subjects carry ``bdi`` (= the dataset score) instead of ``phq8``.
+BANDS = {"daic": BAND, "turkish": (15, 19)}
 SPLIT_FILES = ("train_split_Depression_AVEC2017 (1).csv", "dev_split_Depression_AVEC2017.csv",
                "full_test_split (1).csv")
 DEFAULT_PHQ_DIR = Path("/gpfs/projects/etur92/ozu647717/AudioLLM/Datasets/DAIC-WOZ/minimal_zips")
@@ -30,6 +33,7 @@ FOURCLASS_NOTE = (
     "Each example label also says whether the case is confident or not confident. Not confident means the "
     "participant's PHQ-8 total is close to the cut-off (8 to 12), so the binary label could easily have gone "
     "the other way; confident means the score is clearly below or clearly above the cut-off.")
+FOURCLASS_NOTE_TURKISH = FOURCLASS_NOTE.replace("PHQ-8 total", "BDI-II total").replace("(8 to 12)", "(15 to 19)")
 EXCLUDE_NOTE = (
     "Only clear cases are shown as examples: participants whose PHQ-8 total is close to the cut-off (8 to 12) "
     "were left out, so every example is clearly Depressed or clearly Non-depressed.")
@@ -45,14 +49,22 @@ def load_phq8(phq_dir: Path) -> dict[str, int]:
     return scores
 
 
-def confident(score: int) -> bool:
-    return not (BAND[0] <= score <= BAND[1])
+def confident(score: float, dataset: str = "daic") -> bool:
+    lo, hi = BANDS[dataset]
+    return not (lo <= score <= hi)
+
+
+def subject_confident(subject: dict) -> bool:
+    """DAIC subjects carry ``phq8``, Turkish subjects ``bdi``."""
+    if "bdi" in subject:
+        return confident(subject["bdi"], "turkish")
+    return confident(subject["phq8"], "daic")
 
 
 def label_text(subject: dict, variant: str | None) -> str:
     base = LABEL_TEXT[subject["label"]]
     if variant == "fourclass":
-        return f"{base} ({CONFIDENCE_TEXT[confident(subject['phq8'])]})"
+        return f"{base} ({CONFIDENCE_TEXT[subject_confident(subject)]})"
     return base
 
 
@@ -71,17 +83,27 @@ def select_shots(shots: list[dict], variant: str | None) -> list[dict]:
     if variant not in (None, *VARIANTS):
         raise ValueError(f"Unknown OZY-183 variant {variant!r}.")
     if variant == "exclude":
-        return [s for s in shots if confident(s["phq8"])]
+        return [s for s in shots if subject_confident(s)]
     return list(shots)
 
 
-def note(variant: str | None) -> str:
+def note(variant: str | None, dataset: str = "daic") -> str:
+    if dataset == "turkish":
+        if variant not in (None, "fourclass"):
+            raise ValueError("Turkish: only the fourclass variant.")
+        return FOURCLASS_NOTE_TURKISH if variant else ""
     return {"fourclass": FOURCLASS_NOTE, "exclude": EXCLUDE_NOTE}.get(variant, "")
+
+
+def attach_bdi(subjects: dict[str, dict]) -> None:
+    """Turkish: the dataset score is the BDI-II total."""
+    for s in subjects.values():
+        s["bdi"] = float(s["score"])
 
 
 def shot_counts(shots: list[dict]) -> dict[str, int]:
     out: dict[str, int] = {}
     for s in shots:
-        key = f"{LABEL_TEXT[s['label']]} ({CONFIDENCE_TEXT[confident(s['phq8'])]})"
+        key = f"{LABEL_TEXT[s['label']]} ({CONFIDENCE_TEXT[subject_confident(s)]})"
         out[key] = out.get(key, 0) + 1
     return dict(sorted(out.items()))

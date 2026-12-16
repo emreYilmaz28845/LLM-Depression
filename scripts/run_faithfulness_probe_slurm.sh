@@ -26,7 +26,8 @@ cd "$PROJECT_ROOT"
 mkdir -p "$OUT_DIR"
 python -c 'import torch, transformers; print("versions", torch.__version__, transformers.__version__)'
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
-ARGS=(--manifest "${MANIFEST:?Set MANIFEST}" --model-dir "$MODEL_DIR" --out-dir "$OUT_DIR" --n-shots "${N_SHOTS:?Set N_SHOTS}")
+ARGS=(--manifest "${MANIFEST:?Set MANIFEST}" --model-dir "$MODEL_DIR" --out-dir "$OUT_DIR")
+[ -n "${N_SHOTS:-}" ] && ARGS+=(--n-shots "$N_SHOTS")  # optional under --protocol folds (default all fold-train)
 [ -n "${REFERENCE_DIR:-}" ] && ARGS+=(--reference-dir "$REFERENCE_DIR")
 # shellcheck disable=SC2206
 [ -n "${EXTRA_ARGS:-}" ] && ARGS+=($EXTRA_ARGS)

@@ -674,3 +674,469 @@ def test_main_folds_end_to_end_fold_mean_metrics(tmp_path, monkeypatch):
     per = [m["per_fold"][k]["macro_f1"] for k in ("0", "1", "2")]
     assert per[1] == per[2] == 1.0 and per[0] < 1.0
     assert m["fold_mean_macro_f1"] == pytest.approx(sum(per) / 3, abs=1e-4)
+
+
+def test_main_daic_cv_folds_manyshot_fourclass_and_zero_shot(tmp_path, monkeypatch):
+    """DAIC 5-fold CV over all subjects (2026-12-07): one prefix per fold, 4-class prompt allowed, 0 shots allowed."""
+    import transformers
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest, phq, folds = tmp_path / "m.jsonl", tmp_path / "phq", tmp_path / "folds.csv"
+    _write_daic_manifest(manifest)
+    _write_phq_dir(phq, PHQ)
+    ids = [str(300 + i) for i in range(12)]
+    _write_folds(folds, "daic", ids, {s: int((int(s) - 300) % 2 == 0) for s in ids})
+    FakeGenerator.answers = {s: '{"explanation": "e", "confidence": "confident", "label": "Depressed"}' for s in ids}
+    base = ["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--allow-other-manifest",
+            "--protocol", "folds", "--folds-csv", str(folds), "--phq-dir", str(phq)]
+    runs = (("ms", []), ("four", ["--prompt", "v3_fourclass"]), ("zero", ["--n-shots", "0"]),
+            ("ms_cap", ["--n-shots", "5"]), ("four_cap", ["--prompt", "v3_fourclass", "--n-shots", "5"]))
+    n_ex = {"zero": 0, "ms_cap": 5, "four_cap": 5}
+    for name, extra in runs:
+        out = tmp_path / name
+        mod.main(base + ["--out-dir", str(out)] + extra, generator_factory=FakeGenerator)
+        recs = [json.loads(line) for line in (out / "responses.jsonl").read_text().splitlines()]
+        assert sorted(r["subject_id"] for r in recs) == ids  # every subject is a target once (CV over all)
+        assert all(r["subject_id"] not in r["example_subjects"] for r in recs)
+        assert all(len(r["example_subjects"]) == n_ex.get(name, 8) for r in recs)
+        assert json.loads((out / "metrics.json").read_text())["n_folds"] == 3
+    with pytest.raises(SystemExit, match="v3_fourclass \\(DAIC CV"):
+        mod.main(base + ["--out-dir", str(tmp_path / "bad"), "--prompt", "v3_exclude"], generator_factory=FakeGenerator)
+    with pytest.raises(SystemExit, match="--n-shots needs"):
+        mod.main(base + ["--out-dir", str(tmp_path / "bad0"), "--prompt", "v3_fourclass", "--n-shots", "0"],
+                 generator_factory=FakeGenerator)
+
+
+def test_main_turkish_folds_fourclass_uses_bdi_band(tmp_path, monkeypatch):
+    """Turkish 4-class (2026-12-08): BDI-II 15-19 = not confident, same +-2 points around the cut-off as DAIC."""
+    import transformers
+
+    from experiments.manyshot_qwen_explain import ozy183
+
+    assert [ozy183.confident(b, "turkish") for b in (14, 15, 17, 19, 20)] == [True, False, False, False, True]
+    assert [ozy183.confident(p) for p in (7, 8, 12, 13)] == [True, False, False, True]  # DAIC unchanged
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    scores = {"t0": 5.0, "t1": 15.0, "t2": 17.0, "t3": 19.0, "t4": 25.0, "t5": 30.0}
+    manifest = tmp_path / "m.jsonl"
+    with manifest.open("w") as f:
+        for sid, score in scores.items():
+            for cond in ("pos_only_t17", "negative_only_t17"):
+                f.write(json.dumps({"dataset": "turkish", "subject_id": sid, "dataset_variant": cond,
+                                    "sample_id": f"{sid}_{cond}_1", "chunk_id": "1", "question_id": "",
+                                    "audio_path": f"/a/{sid}/{cond}/1.wav", "transcript": f"words of {sid}",
+                                    "label": int(score >= 17), "score": score}) + "\n")
+    folds = tmp_path / "folds.csv"
+    ids = sorted(scores)
+    _write_folds(folds, "turkish", ids, {s: int(scores[s] >= 17) for s in ids})
+    FakeGenerator.answers = {s: '{"explanation": "e", "confidence": "not confident", "label": "Depressed"}'
+                             for s in ids}
+    out = tmp_path / "four"
+    mod.main(["--dataset", "turkish", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--protocol", "folds", "--folds-csv", str(folds), "--out-dir", str(out),
+              "--prompt", "v3_fourclass"], generator_factory=FakeGenerator)
+    recs = [json.loads(line) for line in (out / "responses.jsonl").read_text().splitlines()]
+    assert sorted(r["subject_id"] for r in recs) == ids
+    assert all(r["confidence"] == "not confident" and r["bdi"] == scores[r["subject_id"]] for r in recs)
+    assert all("phq8" not in r and r["subject_id"] not in r["example_subjects"] for r in recs)
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["ozy183"]["band_not_confident"] == [15, 19] and info["ozy183"]["band_scale"] == "BDI-II"
+    assert "BDI-II total is close to the cut-off (15 to 19)" in info["system_prompt"]
+    assert "PHQ-8" not in info["system_prompt"]
+    metrics = json.loads((out / "metrics.json").read_text())
+    assert "in_band" in json.dumps(metrics)
+    subs = {s: {"subject_id": s, "label": int(v >= 17), "text": "x", "score": v, "bdi": v} for s, v in scores.items()}
+    tasks = mod.build_fold_tasks(subs, mod.load_folds(folds, "turkish", subs), 0)
+    sys_text = mod.prompt_texts("turkish", tasks[0], "v3_fourclass")[0]
+    for s in tasks[0]["shots"]:
+        want = "not confident" if 15 <= s["bdi"] <= 19 else "confident"
+        assert f"Label: {'Depressed' if s['bdi'] >= 17 else 'Non-depressed'} ({want})" in sys_text
+    with pytest.raises(SystemExit, match="only v3_fourclass"):
+        mod.main(["--dataset", "turkish", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+                  "--allow-other-manifest", "--protocol", "folds", "--folds-csv", str(folds),
+                  "--out-dir", str(tmp_path / "bad"), "--prompt", "v3_exclude"], generator_factory=FakeGenerator)
+
+
+def test_main_daic_cv_rubric_kimi_uses_the_target_fold_rubric(tmp_path, monkeypatch):
+    """Kimi rubric (2026-12-09): each CV target gets its own fold's rubric, no examples; criteria are summed in code."""
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_rubric
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest, folds = tmp_path / "m.jsonl", tmp_path / "folds.csv"
+    _write_daic_manifest(manifest)
+    ids = [str(300 + i) for i in range(12)]
+    _write_folds(folds, "daic", ids, {s: int((int(s) - 300) % 2 == 0) for s in ids})
+    FakeGenerator.answers = {s: '{"criteria_scores": {"A": 2, "B": 3}, "total": 5, "label": "Depressed", '
+                                '"explanation": "e"}' for s in ids}
+    base = ["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--allow-other-manifest",
+            "--protocol", "folds", "--folds-csv", str(folds), "--prompt", "rubric_kimi"]
+    out = tmp_path / "kimi"
+    mod.main(base + ["--out-dir", str(out)], generator_factory=FakeGenerator)
+    recs = [json.loads(line) for line in (out / "responses.jsonl").read_text().splitlines()]
+    assert sorted(r["subject_id"] for r in recs) == ids
+    assert all(r["example_subjects"] == [] and r["criteria_sum"] == 5 and r["pred"] == 1 for r in recs)
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prefix_sha256_unique"] == 3  # one rubric (prefix) per fold
+    assert "fold0.md" not in info["system_prompt"] and prompt_rubric.rubric_text("rubric_kimi", 0) in info["system_prompt"]
+    assert json.loads((out / "metrics.json").read_text())["n_folds"] == 3
+    assert prompt_rubric.criteria_sum({"a": 1, "b": -1}) is None
+    with pytest.raises(ValueError, match="not pinned"):
+        prompt_rubric.rubric_text("rubric_kimi", 7)
+    with pytest.raises(ValueError, match="Turkish needs the target's CV fold"):
+        prompt_rubric.rubric_text("rubric_kimi", None, "turkish")
+
+
+def test_main_rubric_kimi_daic_test_and_turkish_folds(tmp_path, monkeypatch):
+    """Kimi rubrics (2026-12-09): DAIC official test gets the train+dev rubric; a Turkish target its fold's rubric,
+    without the 'written for English' note."""
+    import hashlib
+
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_rubric as pr
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    rdir = tmp_path / "rubrics"
+    rdir.mkdir()
+    pins = {}
+    for key in ["traindev"] + [f"tr_fold{k}" for k in range(3)]:
+        text = f"# rubric {key}\nTotal >= 3: Depressed."
+        (rdir / f"{key}.md").write_text(text)
+        pins[key] = hashlib.sha256(text.encode()).hexdigest()
+    monkeypatch.setattr(pr, "KIMI_DIR", rdir)
+    monkeypatch.setattr(pr, "KIMI_RUBRICS", pins)
+    answer = '{"criteria_scores": {"A": 1, "B": 3}, "total": 4, "label": "Depressed", "explanation": "e"}'
+
+    manifest = tmp_path / "d.jsonl"
+    _write_daic_manifest(manifest)
+    out = tmp_path / "daic"
+    FakeGenerator.answers = {str(300 + i): answer for i in range(12)}
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--prompt", "rubric_kimi", "--out-dir", str(out)],
+             generator_factory=FakeGenerator)
+    info = json.loads((out / "run_info.json").read_text())
+    assert "rubric traindev" in info["system_prompt"] and info["prefix_sha256_unique"] == 1
+    assert "train+dev" in info["protocol"]
+    recs = [json.loads(line) for line in (out / "responses.jsonl").read_text().splitlines()]
+    assert len(recs) == info["n_targets"] > 0 and all(r["criteria_sum"] == 4 for r in recs)
+
+    scores = {"t0": 5.0, "t1": 15.0, "t2": 17.0, "t3": 19.0, "t4": 25.0, "t5": 30.0}
+    tman = tmp_path / "t.jsonl"
+    with tman.open("w") as f:
+        for sid, score in scores.items():
+            for cond in ("pos_only_t17", "negative_only_t17"):
+                f.write(json.dumps({"dataset": "turkish", "subject_id": sid, "dataset_variant": cond,
+                                    "sample_id": f"{sid}_{cond}_1", "chunk_id": "1", "question_id": "",
+                                    "audio_path": f"/a/{sid}/{cond}/1.wav", "transcript": f"words of {sid}",
+                                    "label": int(score >= 17), "score": score}) + "\n")
+    folds = tmp_path / "folds.csv"
+    ids = sorted(scores)
+    _write_folds(folds, "turkish", ids, {s: int(scores[s] >= 17) for s in ids})
+    FakeGenerator.answers = {s: answer for s in ids}
+    tout = tmp_path / "tr"
+    tbase = ["--dataset", "turkish", "--manifest", str(tman), "--model-dir", str(tmp_path), "--allow-other-manifest"]
+    mod.main(tbase + ["--protocol", "folds", "--folds-csv", str(folds), "--prompt", "rubric_kimi",
+                      "--out-dir", str(tout)], generator_factory=FakeGenerator)
+    info = json.loads((tout / "run_info.json").read_text())
+    assert info["prefix_sha256_unique"] == 3 and pr.TURKISH_NOTE not in info["system_prompt"]
+    assert "rubric tr_fold0" in info["system_prompt"]
+    recs = [json.loads(line) for line in (tout / "responses.jsonl").read_text().splitlines()]
+    assert sorted(r["subject_id"] for r in recs) == ids and all(r["criteria_sum"] == 4 for r in recs)
+    with pytest.raises(ValueError, match="Turkish needs --protocol folds"):
+        mod.main(tbase + ["--prompt", "rubric_kimi", "--out-dir", str(tmp_path / "bad")],
+                 generator_factory=FakeGenerator)
+    assert pr.TURKISH_NOTE in pr.system_prompt("turkish")  # the Opus rubric keeps its note
+
+
+# --------------------------------------------------------------------------- reject option (C1)
+
+
+def test_reject_prompt_keeps_v3_text_and_adds_only_the_third_label():
+    shots = [{"label": 1, "text": "a"}, {"label": 0, "text": "b"}]
+    rej, base = pv.system_with_shots_reject("daic", shots), pv.system_with_shots("daic", shots)
+    assert pv.REJECT_RULE in rej and '"Can\'t tell"' in rej
+    assert rej.replace(" or \"Can't tell\"", "").replace("\n" + pv.REJECT_RULE, "") == base
+    zs = pv.system_with_shots_reject("daic", [])
+    assert zs.replace(" or \"Can't tell\"", "").replace("\n" + pv.REJECT_RULE, "") == pv.system_prompt_zeroshot("daic")
+    assert "8" not in pv.REJECT_RULE and "cut-off" not in pv.REJECT_RULE  # neutral: no band hint
+
+
+def test_parse_answer_reject():
+    assert pv.parse_answer_reject('{"explanation": "x", "label": "Can\'t tell"}') == (None, "x", True)
+    assert pv.parse_answer_reject('{"explanation": "x", "label": "Can’t tell"}') == (None, "x", True)
+    assert pv.parse_answer_reject('{"explanation": "y", "label": "Non-depressed"}') == (0, "y", False)
+    assert pv.parse_answer_reject("no json") == (None, "", False)
+
+
+class RejectGenerator(FakeGenerator):
+    def candidate_scores(self, cache, context, candidates):
+        assert len(candidates) == 3
+        return [-1.0, -1.0, -0.2][:len(candidates)]
+
+
+def test_reject_end_to_end_metrics_and_summed_logprob(tmp_path, monkeypatch):
+    import transformers
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest, phq = tmp_path / "m.jsonl", tmp_path / "phq"
+    _write_daic_manifest(manifest)
+    _write_phq_dir(phq, PHQ)
+    RejectGenerator.answers = {
+        "302": '{"explanation": "e", "label": "Depressed"}',
+        "305": '{"explanation": "e", "label": "Can\'t tell"}',
+        "308": '{"explanation": "e", "label": "Non-depressed"}',
+        "311": '{"explanation": "e", "label": "Non-depressed"}',
+    }
+    out = tmp_path / "rej"
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--allow-other-manifest",
+              "--phq-dir", str(phq), "--out-dir", str(out), "--prompt", "v3_reject"], generator_factory=RejectGenerator)
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert by["305"]["abstained"] and by["305"]["pred"] is None and by["305"]["pred_text"] == "Can't tell"
+    # FakeTokenizer: one token per char -> sum = mean x len("Depressed")=9, len("Non-depressed")=13
+    assert by["302"]["label_logprob_sum"] == {"Depressed": -9.0, "Non-depressed": -13.0, "Can't tell": -2.0}
+    m = json.loads((out / "metrics.json").read_text())
+    r = m["reject"]
+    assert r["n_abstained"] == 1 and r["coverage"] == 0.75
+    assert r["decided"]["n_subjects"] == 3 and r["decided"]["confusion"] == {"tp": 1, "fn": 1, "fp": 0, "tn": 1}
+    # 305 (label 0) forced by summed log-prob: Depressed -9 > Non-depressed -13 -> 1 (wrong)
+    assert r["forced_full_coverage"]["confusion"] == {"tp": 1, "fn": 1, "fp": 1, "tn": 1}
+    assert r["band"] == {"range": [8, 12], "n_in_band": 0, "abstained_in_band": 0, "abstained_out_of_band": 1}
+    assert m["invalid"] == 1  # strict top-level: abstention counts as wrong
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "v3_reject" and pv.REJECT_RULE in info["system_prompt"]
+    out0 = tmp_path / "rej0"
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--allow-other-manifest",
+              "--phq-dir", str(phq), "--out-dir", str(out0), "--prompt", "v3_reject", "--n-shots", "0"],
+             generator_factory=RejectGenerator)
+    info = json.loads((out0 / "run_info.json").read_text())
+    assert info["prompt_version"] == "v3_reject_zeroshot" and "LABELLED EXAMPLES" not in info["system_prompt"]
+
+
+def test_reject_label_first_prompt_differs_only_in_format_and_cost():
+    shots = [{"label": 1, "text": "a"}, {"label": 0, "text": "b"}]
+    lf, base = pv.system_with_shots_reject("daic", shots, True), pv.system_with_shots_reject("daic", shots)
+    assert lf.replace(pv.REJECT_FORMAT_LF, "X") == base.replace(pv.REJECT_FORMAT, "X")
+    assert pv.REJECT_COST in lf and '{"label": ' in lf and "with the label first" in lf
+    assert pv.system_with_shots_reject("daic", [], True).endswith(pv.REJECT_COST)
+    for t in (pv.REJECT_RULE, pv.REJECT_COST):
+        assert not any(w in t for w in ("8", "12", "cut-off", "borderline", "PHQ"))
+    assert pv.parse_answer_reject('{"label": "Can\'t tell", "explanation": "x"}') == (None, "x", True)
+
+
+def test_reject_label_first_end_to_end_scores_at_the_label(tmp_path, monkeypatch):
+    import transformers
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest, phq = tmp_path / "m.jsonl", tmp_path / "phq"
+    _write_daic_manifest(manifest)
+    _write_phq_dir(phq, PHQ)
+    RejectGenerator.answers = {
+        "302": '{"label": "Depressed", "explanation": "e"}',
+        "305": '{"label": "Can\'t tell", "explanation": "e"}',
+        "308": '{"label": "Non-depressed", "explanation": "e"}',
+        "311": '{"label": "Non-depressed", "explanation": "e"}',
+    }
+    out = tmp_path / "lf"
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--allow-other-manifest",
+              "--phq-dir", str(phq), "--out-dir", str(out), "--prompt", "v3_reject_lf", "--n-shots", "0"],
+             generator_factory=RejectGenerator)
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert by["305"]["abstained"] and by["302"]["label_logprob_sum"]["Can't tell"] == -2.0
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "v3_reject_lf_zeroshot" and pv.REJECT_COST in info["system_prompt"]
+    assert json.loads((out / "metrics.json").read_text())["reject"]["n_abstained"] == 1
+
+
+def test_reject_v2_prompt_is_v3_reject_plus_cost_and_encouragement():
+    for n in (0, 3):
+        v1 = pv.system_prompt_reject("daic", n)
+        v2 = pv.system_prompt_reject("daic", n, v2=True)
+        assert v2 == v1.replace(pv.REJECT_RULE, pv.REJECT_RULE + " " + pv.REJECT_COST + " " + pv.REJECT_ENCOURAGE)
+        assert v2.index('"explanation"') < v2.index('"label"')  # explanation first, unlike v3_reject_lf
+        assert "8" not in pv.REJECT_ENCOURAGE and "cut-off" not in v2  # no band or threshold hint
+    with pytest.raises(ValueError):
+        pv.system_prompt_reject("daic", 0, label_first=True, v2=True)
+    assert mod.REJECT_PROMPTS[-1] == "v3_reject_v2" and "v3_reject_v2" in mod.PROMPTS
+
+
+def test_parse_answer_reject_tolerates_a_trailing_comma():
+    assert pv.parse_answer_reject('{\n"label": "Non-depressed",\n"explanation": "x",\n}') == (0, "x", False)
+    assert pv.parse_answer('{\n"explanation": "x",\n"label": "Non-depressed",\n}') == (None, "")  # binary unchanged
+
+
+# --------------------------------------------------------------------------- PHQ-8 Yes/No items
+
+
+def test_yesno_prompt_is_the_v4_prompt_with_only_the_scale_changed():
+    from experiments.manyshot_claude import run_claude_manyshot as claude
+    from experiments.manyshot_qwen_explain import prompt_phq8_yesno as yn
+
+    v4, y = claude.SYSTEM_PROMPT_ZEROSHOT_V4, yn.SYSTEM_PROMPT_YESNO
+    head = v4.split("Score each item")[0]
+    assert y.startswith(head) and v4.split("\n\nItems:\n")[1].split("\n\n")[0] == y.split("\n\nItems:\n")[1].split("\n\n")[0]
+    assert "more than half the days" in y and "0 = not at all" not in y
+    assert yn.parse_yesno_answer('{"items": ["Yes","yes","Yes","Yes","Yes","No","No","No"], "explanation": "x",}') \
+        == (1, "x", [1, 1, 1, 1, 1, 0, 0, 0])
+    assert yn.parse_yesno_answer('{"items": ["Yes","Yes","Yes","Yes","No","No","No","No"], "explanation": "x"}')[0] == 0
+    assert yn.parse_yesno_answer('{"items": ["Yes","maybe","No","No","No","No","No","No"]}') == (None, "", None)
+
+
+def test_yesno_end_to_end(tmp_path, monkeypatch):
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_phq8_yesno as yn
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest = tmp_path / "m.jsonl"
+    _write_daic_manifest(manifest)
+    FakeGenerator.answers = {
+        "302": '{"items": ["Yes","Yes","Yes","Yes","Yes","No","No","No"], "explanation": "e"}',
+        "305": '{"items": ["Yes","No","No","No","No","No","No","No"], "explanation": "e"}',
+        "308": '{"items": ["Yes","Yes","Yes","Yes","Yes","Yes","No","No"], "explanation": "e"}',
+        "311": '{"items": ["No","No","No","No","No","No","No","No"], "explanation": "e"}',
+    }
+    out = tmp_path / "yn"
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path), "--out-dir", str(out),
+              "--allow-other-manifest", "--prompt", "zeroshot_phq8_yesno"], generator_factory=FakeGenerator)
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert by["302"]["pred"] == 1 and by["302"]["phq8_total"] == 5 and by["305"]["pred"] == 0
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "zeroshot_phq8_yesno" and info["system_prompt"] == yn.SYSTEM_PROMPT_YESNO
+    m = json.loads((out / "metrics.json").read_text())
+    assert m["n_phq8_total_missing"] == 0 and "auroc_phq8_total" in m
+
+
+def test_phq8_items_on_turkish_zero_shot_all_participants(tmp_path, monkeypatch):
+    """2026-12-12: the eight PHQ-8 items (0-3 and Yes/No) on Turkish; only the head changes, DAIC text unchanged."""
+    import transformers
+
+    from experiments.manyshot_claude import run_claude_manyshot as claude
+    from experiments.manyshot_qwen_explain import prompt_phq8_yesno as yn
+
+    assert yn.phq8_system_prompt("daic", False) == claude.SYSTEM_PROMPT_ZEROSHOT_V4
+    assert yn.phq8_system_prompt("daic", True) == yn.SYSTEM_PROMPT_YESNO
+    for yesno in (False, True):
+        tr = yn.phq8_system_prompt("turkish", yesno)
+        assert tr.startswith(yn.TURKISH_HEAD) and "BDI >= 17" in tr and "DAIC" not in tr
+        assert tr[len(yn.TURKISH_HEAD):] == yn.phq8_system_prompt("daic", yesno)[len(claude._ZS_HEAD):]
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    scores = {"t0": 5.0, "t1": 15.0, "t2": 17.0, "t3": 30.0}
+    manifest = tmp_path / "m.jsonl"
+    with manifest.open("w") as f:
+        for sid, score in scores.items():
+            for cond in ("pos_only_t17", "negative_only_t17"):
+                f.write(json.dumps({"dataset": "turkish", "subject_id": sid, "dataset_variant": cond,
+                                    "sample_id": f"{sid}_{cond}_1", "chunk_id": "1", "question_id": "",
+                                    "audio_path": f"/a/{sid}/{cond}/1.wav", "transcript": f"words of {sid}",
+                                    "label": int(score >= 17), "score": score}) + "\n")
+    n_yes = {"t0": 0, "t1": 2, "t2": 5, "t3": 7}
+    FakeGenerator.answers = {s: json.dumps({"items": ["Yes"] * k + ["No"] * (8 - k), "explanation": "e"})
+                             for s, k in n_yes.items()}
+    out = tmp_path / "tryn"
+    mod.main(["--dataset", "turkish", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--out-dir", str(out), "--prompt", "zeroshot_phq8_yesno"],
+             generator_factory=FakeGenerator)
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert sorted(by) == sorted(scores) and by["t2"]["pred"] == 1 and by["t1"]["pred"] == 0
+    m = json.loads((out / "metrics.json").read_text())
+    assert m["auroc_phq8_total"] == 1.0 and m["spearman_phq8_total_vs_score"] == 1.0 and m["n_spearman"] == 4
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "zeroshot_phq8_yesno_turkish" and info["system_prompt"].startswith(yn.TURKISH_HEAD)
+
+
+def test_kimi_yesno_rubric_parsing_and_pinning(tmp_path, monkeypatch):
+    """2026-12-12: Kimi Yes/No rubrics; criteria are "Yes"/"No", the secondary score is the Yes count."""
+    import hashlib
+
+    from experiments.manyshot_qwen_explain import prompt_rubric as pr
+
+    text = "# Yes/No rubric\nC1? ...\nDepressed if Yes >= 2.\n"
+    (tmp_path / "traindev_yesno.md").write_text(text)
+    monkeypatch.setattr(pr, "KIMI_DIR", tmp_path)
+    monkeypatch.setattr(pr, "KIMI_YESNO_RUBRICS", {})
+    with pytest.raises(ValueError, match="not pinned"):
+        pr.system_prompt("daic", "rubric_kimi_yesno")
+    monkeypatch.setattr(pr, "KIMI_YESNO_RUBRICS", {"traindev": hashlib.sha256(text.encode()).hexdigest()})
+    assert pr.system_prompt("daic", "rubric_kimi_yesno").endswith(text.strip())
+    monkeypatch.setattr(pr, "KIMI_YESNO_RUBRICS", {"traindev": "0" * 64})
+    with pytest.raises(ValueError, match="sha256"):
+        pr.system_prompt("daic", "rubric_kimi_yesno")
+    ans = json.dumps({"criteria": {"a": "Yes", "b": "No", "c": "yes"}, "yes_count": 2, "label": "Depressed",
+                      "explanation": "e"})
+    label, expl, crit, total = pr.parse_answer(ans)
+    assert label == 1 and total == 2 and pr.criteria_sum(crit) == 2
+    assert pr.criteria_sum({"a": "Yes", "b": "maybe"}) is None and pr.criteria_sum({"a": 2, "b": 1}) == 3
+    assert mod.build_tasks("turkish", _subjects(3), 0, "rubric_v1")  # unchanged
+    with pytest.raises(ValueError, match="folds"):
+        mod.build_tasks("turkish", _subjects(3), 0, "rubric_kimi_yesno")
+    monkeypatch.undo()
+    for key, digest in pr.KIMI_YESNO_RUBRICS.items():  # the pinned files in the repo
+        text = (pr.KIMI_DIR / f"{key}_yesno.md").read_text()
+        assert hashlib.sha256(text.encode()).hexdigest() == digest and '"yes_count"' in text
+
+
+def test_manyshot_phq8_turkish_lopo_and_daic(tmp_path, monkeypatch):
+    """2026-12-13: PHQ-8 0-3 items after the v3_advisor examples (same shots and order); label = item sum >= 10."""
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_phq8_yesno as yn
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    scores = {"t0": 5.0, "t1": 15.0, "t2": 17.0, "t3": 30.0}
+    manifest = tmp_path / "m.jsonl"
+    with manifest.open("w") as f:
+        for sid, score in scores.items():
+            for cond in ("pos_only_t17", "negative_only_t17"):
+                f.write(json.dumps({"dataset": "turkish", "subject_id": sid, "dataset_variant": cond,
+                                    "sample_id": f"{sid}_{cond}_1", "chunk_id": "1", "question_id": "",
+                                    "audio_path": f"/a/{sid}/{cond}/1.wav", "transcript": f"words of {sid}",
+                                    "label": int(score >= 17), "score": score}) + "\n")
+    totals = {"t0": 2, "t1": 9, "t2": 10, "t3": 20}
+    FakeGenerator.answers = {s: json.dumps({"items": [k // 8 + (i < k % 8) for i in range(8)], "explanation": "e"})
+                             for s, k in totals.items()}
+    out = tmp_path / "ms"
+    mod.main(["--dataset", "turkish", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--out-dir", str(out), "--prompt", "manyshot_phq8"],
+             generator_factory=FakeGenerator)
+    by = {r["subject_id"]: r for r in map(json.loads, (out / "responses.jsonl").read_text().splitlines())}
+    assert {s: by[s]["phq8_total"] for s in by} == totals
+    assert [by[s]["pred"] for s in sorted(by)] == [0, 0, 1, 1]
+    assert all(len(r["example_subjects"]) == 3 and s not in r["example_subjects"] for s, r in by.items())
+    info = json.loads((out / "run_info.json").read_text())
+    assert info["prompt_version"] == "manyshot_phq8" and info["n_shots"] == {"min": 3, "max": 3}
+    # system = Turkish 0-3 prompt + note + the v3 example block
+    sysm, _ = mod.prompt_texts("turkish", {"target": {"text": "x"}, "shots": [
+        {"subject_id": "a", "text": "ta", "label": 1}]}, "manyshot_phq8")
+    assert sysm.startswith(yn.phq8_system_prompt("turkish", False)) and yn.MANYSHOT_NOTE in sysm
+    assert sysm.endswith("### Example 1\nTranscript:\nta\nLabel: Depressed")
+    m = json.loads((out / "metrics.json").read_text())
+    assert m["auroc_phq8_total"] == 1.0
+    # Turkish CV (2026-12-13): the LoRA outer folds, shots = the fold's train subjects only, fold-mean headline
+    folds = tmp_path / "folds.csv"
+    ids = sorted(scores)
+    _write_folds(folds, "turkish", ids, {s: int(scores[s] >= 17) for s in ids}, k=2)
+    cv = tmp_path / "ms_cv"
+    mod.main(["--dataset", "turkish", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--out-dir", str(cv), "--prompt", "manyshot_phq8",
+              "--protocol", "folds", "--folds-csv", str(folds)], generator_factory=FakeGenerator)
+    recs = [json.loads(line) for line in (cv / "responses.jsonl").read_text().splitlines()]
+    assert {r["subject_id"]: r["phq8_total"] for r in recs} == totals
+    for r in recs:  # shots = the other fold only
+        assert sorted(r["example_subjects"]) == [s for n, s in enumerate(ids) if n % 2 != r["fold"]]
+    m = json.loads((cv / "metrics.json").read_text())
+    assert m["n_folds"] == 2 and m["complete"] and m["fold_mean_macro_f1"] == 1.0 and m["auroc_phq8_total"] == 1.0
+    info = json.loads((cv / "run_info.json").read_text())
+    assert info["protocol"].startswith("LoRA outer folds") and info["prompt_version"] == "manyshot_phq8"
+
+
+def test_v3_decide_prompt_is_v3_without_explanation():
+    from experiments.manyshot_qwen_explain import prompt_v3 as p
+    for d in ("daic", "turkish"):
+        z = p.system_prompt_decide(d, 0)
+        assert "xplain" not in z and p.DECIDE_FORMAT in z
+        assert z.split("\n\n")[0] == p.system_prompt_zeroshot(d).split("\n\n")[0]
+        m = p.system_with_shots_decide(d, [{"text": "t", "label": 0}])
+        assert "xplain" not in m and "Label: Non-depressed" in m
+        assert m.split("\n\n")[:2] == p.system_prompt(d).split("\n\n")[:2]
+    assert p.parse_answer('{"label": "Non-depressed"}') == (0, "")

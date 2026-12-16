@@ -55,10 +55,11 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from experiments.manyshot_claude import run_claude_manyshot as claude_prompts  # noqa: E402
 from experiments.manyshot_qwen_explain.prompt_v3 import (  # noqa: E402
-    LABEL_TEXT, LABEL_VALUE_START, PROMPT_VERSION, cited_examples, parse_answer, parse_confidence, system_prompt,
-    system_prompt_zeroshot, system_with_shots, target_block,
+    LABEL_TEXT, LABEL_VALUE_START, PROMPT_VERSION, REJECT_TEXT, cited_examples, parse_answer, parse_answer_reject,
+    parse_confidence, shot_block, system_prompt, system_prompt_reject, system_prompt_zeroshot, system_with_shots,
+    system_with_shots_reject, target_block, system_prompt_decide, system_with_shots_decide,
 )
-from experiments.manyshot_qwen_explain import ozy183, prompt_rubric  # noqa: E402
+from experiments.manyshot_qwen_explain import ozy183, prompt_phq8_yesno, prompt_rubric  # noqa: E402
 
 # Prompts: v3_advisor = many-shot with explanation (this module's main protocol). zeroshot_phq8 = the
 # Claude zero-shot v4 prompt imported unchanged (eight PHQ-8 item scores 0-3, label = sum >= 10), DAIC only,
@@ -67,9 +68,20 @@ from experiments.manyshot_qwen_explain import ozy183, prompt_rubric  # noqa: E40
 # OZY-183 (DAIC only, PHQ-8 8-12 = not confident): v3_fourclass / v3_exclude = v3_advisor with four-class example
 # labels (answer adds "confidence") or with the not-confident examples removed; rubric_v2_fourclass / rubric_v2_exclude
 # = rubrics Opus wrote from the same two example variants.
+# rubric_kimi = Kimi K3.1 Pro rubric of the target's CV fold + one transcript, no examples (DAIC 5-fold CV only).
+# v3_reject (C1, Cenk Hoca 2026-12-10) = v3_advisor with a third answer label "Can't tell"; binary example labels.
 PROMPTS = ("v3_advisor", "zeroshot_phq8", "rubric_v1", "v3_fourclass", "v3_exclude", "rubric_v2_fourclass",
-           "rubric_v2_exclude")
-RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude")
+           "rubric_v2_exclude", "rubric_kimi", "v3_reject", "v3_reject_lf", "v3_reject_v2", "zeroshot_phq8_yesno",
+           "rubric_kimi_yesno", "rubric_kimi_tx", "manyshot_phq8", "v3_decide")
+# v3_decide (Cenk Hoca 2026-12-14): v3 zero-/many-shot text without the explanation request; answer {"label": ...} only.
+# zeroshot_phq8_yesno (Cenk Hoca 2026-12-10) = zeroshot_phq8 with Yes/No items instead of 0-3 (prompt_phq8_yesno.py).
+PHQ8_PROMPTS = ("zeroshot_phq8", "zeroshot_phq8_yesno")
+# manyshot_phq8 (user 2026-12-13): the zeroshot_phq8 0-3 item prompt after the same labelled examples as v3_advisor
+# (same shots and order: DAIC 142 train+dev, Turkish LOPO 119). Examples carry only the binary label (Turkish has no
+# PHQ-8 items); the label rule stays item sum >= 10, fixed before the run (prompt_phq8_yesno.manyshot_phq8_system).
+REJECT_PROMPTS = ("v3_reject", "v3_reject_lf", "v3_reject_v2")  # _lf: label first + cost; _v2: explanation first + cost + "Can't tell" is acceptable
+RUBRIC_PROMPTS = ("rubric_v1", "rubric_v2_fourclass", "rubric_v2_exclude", "rubric_kimi", "rubric_kimi_yesno", "rubric_kimi_tx")
+KIMI_PROMPTS = ("rubric_kimi", "rubric_kimi_yesno", "rubric_kimi_tx")
 MANYSHOT_VARIANT = {"v3_fourclass": "fourclass", "v3_exclude": "exclude"}
 FOURCLASS_PROMPTS = ("v3_fourclass", "rubric_v2_fourclass")
 
@@ -84,7 +96,11 @@ REFERENCE_MANIFEST_SHA256 = {
 }
 # Canonical LoRA fold membership (configs/README.md "Canonical fold sets").
 REFERENCE_FOLDS_SHA256 = "142dd24e1ac2b732939da79c96161555784f2b2f31e5b6f772d7b7b9cd150549"
-FOLD_DATASET_KEY = {"turkish": "turkish", "androids": "androids_interview", "cmdc": "cmdc", "d3tec": "d3tec"}
+# DAIC 5-fold CV over all 189 subjects (Cenk Hoca 2026-12-07: report official test 47 + 5-fold CV 189);
+# daic_cv5_seed100_folds.csv = experiments/papermaxxing/make_daic_cv5_folds.py (stratified by PHQ-8 binary, seed 100).
+DAIC_CV5_FOLDS_SHA256 = "d03818989e9b05a24527a7731a0f4d4b93834090275529736dc0725e6e4b8ea8"
+FOLD_DATASET_KEY = {"daic": "daic", "turkish": "turkish", "androids": "androids_interview", "cmdc": "cmdc",
+                    "d3tec": "d3tec"}
 HARMONIZED_NAME = {"androids": "androids_interview", "cmdc": "cmdc", "d3tec": "d3tec"}
 DATASETS = ("daic", "turkish", "androids", "cmdc", "d3tec")
 DAIC_SHOT_SPLITS = ("train", "val")
@@ -245,14 +261,18 @@ def build_fold_tasks(subjects: dict[str, dict], folds: dict[str, dict], shot_see
 def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt: str = "v3_advisor",
                 targets_split: str = "test", n_shots: int | None = None) -> list[dict]:
     """One task per target: its shots (fixed global order) and nothing of the target among them."""
-    if prompt == "zeroshot_phq8":
+    if prompt in PHQ8_PROMPTS:
+        if dataset == "turkish":  # zero-shot, so every participant is a target
+            return [{"target": t, "shots": []} for t in sorted(subjects.values(), key=lambda s: s["subject_id"])]
         if dataset != "daic":
-            raise ValueError("zeroshot_phq8 is DAIC only (PHQ-8).")
+            raise ValueError("zeroshot_phq8 / zeroshot_phq8_yesno are DAIC or Turkish only (PHQ-8).")
         splits = (DAIC_EVAL_SPLIT,) if targets_split == "test" else DAIC_SHOT_SPLITS
         targets = sorted((s for s in subjects.values() if s["split"] in splits), key=lambda s: int(s["subject_id"]))
         return [{"target": t, "shots": []} for t in targets]
     if prompt in RUBRIC_PROMPTS:
-        if prompt != "rubric_v1" and dataset != "daic":
+        if prompt in KIMI_PROMPTS and dataset != "daic":
+            raise ValueError("rubric_kimi on Turkish needs --protocol folds (one rubric per CV fold).")
+        if prompt not in ("rubric_v1",) + KIMI_PROMPTS and dataset != "daic":
             raise ValueError("OZY-183 rubrics are DAIC only.")
         if dataset == "daic":
             splits = (DAIC_EVAL_SPLIT,) if targets_split == "test" else DAIC_SHOT_SPLITS
@@ -327,11 +347,21 @@ class Renderer:
 
 
 def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[str, str]:
-    if prompt == "zeroshot_phq8":
-        return (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4,
+    if prompt in PHQ8_PROMPTS:
+        return (prompt_phq8_yesno.phq8_system_prompt(dataset, prompt == "zeroshot_phq8_yesno"),
                 claude_prompts.target_block(task["target"], zero_shot=True))
+    if prompt == "manyshot_phq8":
+        return (prompt_phq8_yesno.manyshot_phq8_system(dataset, shot_block(task["shots"])),
+                target_block(task["target"], zero_shot=not task["shots"]))
     if prompt in RUBRIC_PROMPTS:
-        return prompt_rubric.system_prompt(dataset, prompt), prompt_rubric.target_block(task["target"])
+        return (prompt_rubric.system_prompt(dataset, prompt, task.get("fold")),
+                prompt_rubric.target_block(task["target"]))
+    if prompt == "v3_decide":
+        return (system_with_shots_decide(dataset, task["shots"]),
+                target_block(task["target"], zero_shot=not task["shots"]))
+    if prompt in REJECT_PROMPTS:
+        return (system_with_shots_reject(dataset, task["shots"], prompt == "v3_reject_lf", prompt == "v3_reject_v2"),
+                target_block(task["target"], zero_shot=not task["shots"]))
     return (system_with_shots(dataset, task["shots"], MANYSHOT_VARIANT.get(prompt)),
             target_block(task["target"], zero_shot=not task["shots"]))
 
@@ -357,7 +387,9 @@ def plan(dataset: str, tasks: list[dict], renderer: Renderer, prompt: str = "v3_
                     raise AssertionError("Shared prefix does not tokenize as a prefix.")
         planned.append({**task, "system_sha256": key, "prefix_ids": prefix, "suffix_ids": suffix,
                         "prefix_sha256": sha256_ids(prefix)})
-    if (dataset == "daic" or prompt in RUBRIC_PROMPTS) and len({p["prefix_sha256"] for p in planned}) != 1:
+    folds = bool(planned) and "fold" in planned[0]  # CV: one prefix per fold (checked below)
+    one_prefix = len({p["prefix_sha256"] for p in planned}) == 1
+    if (dataset == "daic" or prompt in RUBRIC_PROMPTS) and not folds and not one_prefix:
         raise AssertionError("DAIC tasks must share one prefix.")
     if planned and "fold" in planned[0]:
         per_fold = defaultdict(set)
@@ -438,7 +470,9 @@ class QwenGenerator:
         scores = []
         for k, cand in enumerate(candidates):
             c = cache if k == len(candidates) - 1 else self.copy(cache)
-            _, hc = self.run(cand, c)
+            # Do not bind the returned cache: a live reference keeps this copy alive while the next candidate's
+            # copy is made (one extra 250k-token cache at 3 candidates -> OOM on 2x H100).
+            hc = self.run(cand, c)[1]
             states = self.torch.cat([last, hc[:-1]], 0)
             lp = self.logprobs(states)
             idx = self.torch.tensor(cand, dtype=self.torch.long, device=lp.device)
@@ -447,16 +481,18 @@ class QwenGenerator:
         return scores
 
 
-def label_candidates(tok, answer_text: str) -> tuple[str, list[list[int]]] | None:
-    """Answer text up to the label value, and each label's tokens after it (None if not found)."""
+def label_candidates(tok, answer_text: str, texts: tuple[str, ...] | None = None
+                     ) -> tuple[str, list[list[int]]] | None:
+    """Answer text up to the label value, and each label's tokens after it (None if not found).
+    ``texts``: candidate label strings (default: Depressed, Non-depressed)."""
     matches = list(LABEL_VALUE_START.finditer(answer_text))
     if not matches:
         return None
     before = answer_text[:matches[-1].end()]
     base = tok(before, add_special_tokens=False)["input_ids"]
     cands = []
-    for k in ANSWER_ORDER:
-        full = tok(before + LABEL_TEXT[k], add_special_tokens=False)["input_ids"]
+    for text in (texts or tuple(LABEL_TEXT[k] for k in ANSWER_ORDER)):
+        full = tok(before + text, add_special_tokens=False)["input_ids"]
         if full[:len(base)] != base or len(full) == len(base):
             return None
         cands.append(full[len(base):])
@@ -468,6 +504,28 @@ def label_candidates(tok, answer_text: str) -> tuple[str, list[list[int]]] | Non
 
 def _f1(tp: int, fp: int, fn: int) -> float:
     return 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else 0.0
+
+
+def _ranks(v) -> list[float]:
+    order = sorted(range(len(v)), key=lambda i: v[i])
+    r = [0.0] * len(v)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and v[order[j + 1]] == v[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            r[order[k]] = (i + j) / 2 + 1
+        i = j + 1
+    return r
+
+
+def _spearman(a, b) -> float:
+    ra, rb = _ranks(list(a)), _ranks(list(b))
+    ma, mb = sum(ra) / len(ra), sum(rb) / len(rb)
+    cov = sum((x - ma) * (y - mb) for x, y in zip(ra, rb))
+    va, vb = sum((x - ma) ** 2 for x in ra), sum((y - mb) ** 2 for y in rb)
+    return cov / (va * vb) ** 0.5 if va and vb else float("nan")
 
 
 def _auroc(y: list[int], s: list[float]) -> float:
@@ -533,8 +591,35 @@ def confidence_metrics(records: list[dict]) -> dict:
     for c in ("confident", "not confident"):
         rs = [r for r in records if r.get("confidence") == c]
         out[c] = {"n": len(rs), "correct": sum(r["pred"] == r["label"] for r in rs)}
-        if rs and all("phq8" in r for r in rs):
-            out[c]["in_band"] = sum(not ozy183.confident(r["phq8"]) for r in rs)
+        if rs and all("phq8" in r or "bdi" in r for r in rs):
+            out[c]["in_band"] = sum(not ozy183.subject_confident(r) for r in rs)
+    return out
+
+
+def reject_metrics(records: list[dict], dataset: str) -> dict:
+    """C1 view. Top-level metrics count "Can't tell" as wrong (strict). Here: coverage, metrics on the decided
+    subjects, the forced decision (higher summed log-prob of Depressed vs Non-depressed) at full coverage, and how
+    many abstentions fall in the cut-off band (PHQ-8 8-12 / BDI-II 15-19)."""
+    abst = [r for r in records if r.get("abstained")]
+    decided = [r for r in records if not r.get("abstained")]
+    out: dict[str, Any] = {"n_abstained": len(abst), "coverage": round(len(decided) / len(records), 4)}
+    if decided and len({r["label"] for r in decided}) == 2:
+        out["decided"] = {k: v for k, v in metrics([{**r, "label_margin": None} for r in decided]).items()}
+    forced = []
+    for r in records:
+        s = r.get("label_logprob_sum") or {}
+        if r.get("abstained") and LABEL_TEXT[1] in s and LABEL_TEXT[0] in s:
+            forced.append({**r, "pred": int(s[LABEL_TEXT[1]] > s[LABEL_TEXT[0]]), "label_margin": None})
+        else:
+            forced.append({**r, "label_margin": None})
+    out["forced_full_coverage"] = metrics(forced)
+    if all("phq8" in r or "bdi" in r for r in records):
+        band = ozy183.BANDS.get(dataset, ozy183.BAND)
+        in_band = [r for r in records if not ozy183.subject_confident(r)]
+        out["band"] = {"range": list(band), "n_in_band": len(in_band),
+                       "abstained_in_band": sum(bool(r.get("abstained")) for r in in_band),
+                       "abstained_out_of_band": sum(bool(r.get("abstained")) for r in records
+                                                    if ozy183.subject_confident(r))}
     return out
 
 
@@ -556,7 +641,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--shot-seed", type=int, default=0)
     p.add_argument("--prompt", choices=PROMPTS, default="v3_advisor")
     p.add_argument("--n-shots", type=int, default=None,
-                   help="v3_advisor only: use the first N shots of the fixed order (0 = zero-shot twin prompt). "
+                   help="v3_advisor (and v3_fourclass N>0 for DAIC CV): use the first N shots of the fixed order (0 = zero-shot twin prompt). "
                         "DAIC: same N shots for every test subject (default all 142). Turkish LOPO: the first N of "
                         "the fixed order with the target removed (default all 119).")
     p.add_argument("--targets", choices=("test", "traindev"), default="test",
@@ -615,31 +700,55 @@ def main(argv=None, generator_factory=None) -> None:
         raise SystemExit(f"Manifest sha256 {manifest_sha[:12]} is not the {args.dataset} reference "
                          f"({REFERENCE_MANIFEST_SHA256[args.dataset][:12]}).")
     subjects = load_subjects(args.dataset, args.manifest)
-    if args.n_shots is not None and args.prompt != "v3_advisor":
-        raise SystemExit("--n-shots needs --prompt v3_advisor.")
+    fourclass_cv_cap = (args.prompt == "v3_fourclass" and args.protocol == "folds" and args.dataset == "daic"
+                        and args.n_shots is not None and args.n_shots > 0)
+    if args.n_shots is not None and args.prompt not in ("v3_advisor", "v3_decide") + REJECT_PROMPTS and not fourclass_cv_cap:
+        raise SystemExit("--n-shots needs --prompt v3_advisor or v3_reject (or v3_fourclass with N>0 for DAIC CV).")
     folds_protocol = args.protocol == "folds"
     if args.dataset in HARMONIZED_NAME and not folds_protocol:
         raise SystemExit(f"--dataset {args.dataset} needs --protocol folds.")
+    if args.prompt in REJECT_PROMPTS:  # scores only for the band analysis; never shown in the prompt
+        if args.dataset == "turkish":
+            ozy183.attach_bdi(subjects)
+        elif args.dataset == "daic":
+            ozy183.attach_phq(subjects, args.phq_dir)
     if args.prompt in MANYSHOT_VARIANT or args.prompt in ("rubric_v2_fourclass", "rubric_v2_exclude"):
-        ozy183.attach_phq(subjects, args.phq_dir)
+        if args.dataset == "turkish":
+            if args.prompt != "v3_fourclass":
+                raise SystemExit("Turkish: only v3_fourclass of the OZY-183 prompts.")
+            ozy183.attach_bdi(subjects)
+        else:
+            ozy183.attach_phq(subjects, args.phq_dir)
     if folds_protocol:
-        if args.dataset == "daic" or args.prompt != "v3_advisor" or args.targets != "test":
-            raise SystemExit("--protocol folds: turkish/androids/cmdc/d3tec with v3_advisor only.")
+        allowed = (("v3_advisor", "v3_decide", "v3_fourclass", "manyshot_phq8") + KIMI_PROMPTS + REJECT_PROMPTS
+                   if args.dataset in ("daic", "turkish") else ("v3_advisor",))
+        if args.prompt not in allowed or args.targets != "test":
+            raise SystemExit("--protocol folds: v3_advisor (all datasets), v3_fourclass (DAIC CV, Turkish), "
+                             "v3_reject, rubric_kimi or manyshot_phq8 (DAIC CV, Turkish) only.")
         if not args.folds_csv:
             raise SystemExit("--protocol folds needs --folds-csv.")
         folds_sha = sha256_file(args.folds_csv)
-        if folds_sha != REFERENCE_FOLDS_SHA256 and not args.allow_other_manifest:
-            raise SystemExit(f"Fold file sha256 {folds_sha[:12]} is not the reference ({REFERENCE_FOLDS_SHA256[:12]}).")
+        ref_folds = DAIC_CV5_FOLDS_SHA256 if args.dataset == "daic" else REFERENCE_FOLDS_SHA256
+        if folds_sha != ref_folds and not args.allow_other_manifest:
+            raise SystemExit(f"Fold file sha256 {folds_sha[:12]} is not the reference ({ref_folds[:12]}).")
         tasks = build_fold_tasks(subjects, load_folds(args.folds_csv, args.dataset, subjects), args.shot_seed,
-                                 args.n_shots)
+                                 0 if args.prompt in KIMI_PROMPTS else args.n_shots)
     else:
         tasks = build_tasks(args.dataset, subjects, args.shot_seed, args.prompt, args.targets, args.n_shots)
-    zs_phq8 = args.prompt == "zeroshot_phq8"
+    fold_name = ("DAIC 5-fold CV over all 189 (daic_cv5_seed100_folds.csv)" if args.dataset == "daic"
+                 else "LoRA outer folds (fold_assignments.csv)")
+    ms_phq8 = args.prompt == "manyshot_phq8"
+    zs_phq8 = args.prompt in PHQ8_PROMPTS or ms_phq8  # item-score parsing and metrics (both PHQ-8 0-3 prompts)
+    yesno = args.prompt == "zeroshot_phq8_yesno"
     zs_v3 = args.n_shots == 0
     rubric = args.prompt in RUBRIC_PROMPTS
     fourclass = args.prompt in FOURCLASS_PROMPTS
-    sys_text = (claude_prompts.SYSTEM_PROMPT_ZEROSHOT_V4 if zs_phq8 else
-                prompt_rubric.system_prompt(args.dataset, args.prompt) if rubric else
+    reject = args.prompt in REJECT_PROMPTS
+    sys_text = (system_prompt_decide(args.dataset, 0 if args.n_shots == 0 else 1) if args.prompt == "v3_decide" else
+                system_prompt_reject(args.dataset, 0 if zs_v3 else 1, args.prompt == "v3_reject_lf", args.prompt == "v3_reject_v2") if reject else
+                prompt_phq8_yesno.manyshot_phq8_system(args.dataset, "<examples>") if ms_phq8 else
+                prompt_phq8_yesno.phq8_system_prompt(args.dataset, yesno) if zs_phq8 else
+                prompt_rubric.system_prompt(args.dataset, args.prompt, tasks[0].get("fold")) if rubric else
                 system_prompt_zeroshot(args.dataset) if zs_v3 else
                 system_prompt(args.dataset, MANYSHOT_VARIANT.get(args.prompt)))
     if args.limit:
@@ -667,24 +776,48 @@ def main(argv=None, generator_factory=None) -> None:
         planned = plan(args.dataset, tasks, renderer, args.prompt)
         prompt_tokens = [len(p["prefix_ids"]) + len(p["suffix_ids"]) for p in planned]
         info = {
-            "experiment": ("Qwen3.8-27B with the Opus rubric (no examples)" if rubric else
+            "experiment": ("" if args.prompt != "rubric_kimi_yesno" else "Yes/No rubric: ") + (
+                           ("Qwen3.8-27B with the Kimi K3.1 rubric of the target's CV fold (no examples)"
+                            if folds_protocol else
+                            "Qwen3.8-27B with the Kimi K3.1 rubric from DAIC train+dev (no examples)")
+                           if args.prompt in KIMI_PROMPTS else
+                           "Qwen3.8-27B with the Opus rubric (no examples)" if rubric else
+                           "Qwen3.8-27B many-shot PHQ-8 item scores 0-3 (label = sum >= 10)" if ms_phq8 else
+                           "Qwen3.8-27B v3 prompt, decide only (no explanation)" if args.prompt == "v3_decide" else
                            "Qwen3.8-27B many-shot with generated explanation (advisor prompt)"),
             "dataset": args.dataset,
-            "protocol": (f"zero-shot PHQ-8 item scores (label = sum >= 10), official {args.targets} subjects"
+            "protocol": (((f"{fold_name}: target in fold k after all fold-k train subjects (fixed global order)"
+                           if folds_protocol else
+                           "official train+dev shots (fixed order), official test targets" if args.dataset == "daic"
+                           else "LOPO: each participant classified after the other 119")
+                          + "; examples with binary labels, answer = PHQ-8 item scores 0-3, label = sum >= 10")
+                         if ms_phq8 else
+                         f"zero-shot PHQ-8 items Yes/No (label = Yes count >= {prompt_phq8_yesno.YES_THRESHOLD}), "
+                         + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
+                         if yesno else
+                         "zero-shot PHQ-8 item scores (label = sum >= 10), "
+                         + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
                          if zs_phq8 else
+                         ((f"{fold_name}: Kimi K3.1 rubric written from the other folds' zero-shot explanations + one "
+                           "transcript, no examples") if folds_protocol else
+                          f"Kimi K3.1 rubric written from the 142 DAIC train+dev zero-shot explanations + one "
+                          f"transcript, no examples; official {args.targets} subjects")
+                         if args.prompt in KIMI_PROMPTS else
                          f"{args.prompt} (Opus rubric from DAIC train+dev) + one transcript, no examples; "
                          + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
                          if rubric else
                          ("official train+dev shots (fixed order), official test targets" if args.n_shots is None
                           else f"first {args.n_shots} official train+dev shots (fixed order), official test targets")
-                         if args.dataset == "daic"
-                         else (f"LoRA outer folds (fold_assignments.csv): target in fold k after "
+                         if args.dataset == "daic" and not folds_protocol
+                         else (f"{fold_name}: target in fold k after "
                                f"{'all' if args.n_shots is None else f'the first {args.n_shots} of the'} fold-k train "
                                "subjects (fixed global order)") if folds_protocol
                          else ("LOPO: each participant classified after the other 119" if args.n_shots is None
                                else f"LOPO: each participant classified after the first {args.n_shots} of the other "
                                     "119 (fixed order, target removed)")),
-            "prompt_version": ("claude_zeroshot_v4" if zs_phq8 else args.prompt if rubric
+            "prompt_version": args.prompt if ms_phq8 else ((("zeroshot_phq8_yesno" if yesno else "claude_zeroshot_v4")
+                                if args.dataset == "daic" else args.prompt + "_turkish") if zs_phq8 else args.prompt if rubric
+                               else (args.prompt + "_zeroshot" if zs_v3 else args.prompt) if reject
                                else f"{PROMPT_VERSION}_zeroshot" if zs_v3
                                else PROMPT_VERSION if args.prompt == "v3_advisor" else args.prompt),
             "system_prompt": sys_text, "n_shots_arg": args.n_shots,
@@ -709,12 +842,17 @@ def main(argv=None, generator_factory=None) -> None:
             "versions": {"python": platform.python_version()},
         }
         if rubric:
-            info["rubric_sha256"] = prompt_rubric.RUBRICS[args.prompt][1]
+            info["rubric_sha256"] = (prompt_rubric.KIMI_RUBRICS if args.prompt == "rubric_kimi"
+                                     else prompt_rubric.KIMI_YESNO_RUBRICS if args.prompt == "rubric_kimi_yesno"
+                                     else prompt_rubric.KIMI_TX_RUBRICS if args.prompt == "rubric_kimi_tx"
+                                     else prompt_rubric.RUBRICS[args.prompt][1])
         if args.prompt in MANYSHOT_VARIANT or args.prompt in ("rubric_v2_fourclass", "rubric_v2_exclude"):
-            info["ozy183"] = {"band_not_confident": list(ozy183.BAND), "phq_dir": str(args.phq_dir),
+            info["ozy183"] = {"band_not_confident": list(ozy183.BANDS.get(args.dataset, ozy183.BAND)),
+                              "band_scale": "BDI-II" if args.dataset == "turkish" else "PHQ-8",
+                              "phq_dir": None if args.dataset == "turkish" else str(args.phq_dir),
                               "example_class_counts": ozy183.shot_counts(planned[0]["shots"])
-                              if planned[0]["shots"] else None}
-        if args.dataset == "daic" and not zs_phq8 and not rubric:
+                              if planned[0]["shots"] and not folds_protocol else None}
+        if args.dataset == "daic" and (ms_phq8 or not zs_phq8) and not rubric and not folds_protocol:  # CV: per record
             info["example_subjects"] = [s["subject_id"] for s in planned[0]["shots"]]
         print("PLAN", json.dumps({k: v for k, v in info.items() if k not in ("system_prompt", "example_subjects")}),
               flush=True)
@@ -755,19 +893,26 @@ def main(argv=None, generator_factory=None) -> None:
             answer = tok.decode([i for i in gen_ids if i not in eos], skip_special_tokens=False)
             items = None
             crit, model_total = None, None
-            if zs_phq8:
+            if yesno:
+                pred, explanation, items = prompt_phq8_yesno.parse_yesno_answer(answer)
+            elif zs_phq8:
                 pred, explanation, items = claude_prompts.parse_items_answer(answer)
             elif rubric:
                 pred, explanation, crit, model_total = prompt_rubric.parse_answer(answer)
+            elif reject:
+                pred, explanation, abstained = parse_answer_reject(answer)
             else:
                 pred, explanation = parse_answer(answer)
-            margin, scores = None, None
-            if not args.no_label_scores and pred is not None and not zs_phq8:
-                lc = label_candidates(tok, answer)
+            margin, scores, sums = None, None, None
+            if not args.no_label_scores and (pred is not None or (reject and abstained)) and not zs_phq8:
+                texts = tuple(LABEL_TEXT[c] for c in ANSWER_ORDER) + ((REJECT_TEXT,) if reject else ())
+                lc = label_candidates(tok, answer, texts)
                 if lc is not None:
                     before_ids = tok(lc[0], add_special_tokens=False)["input_ids"]
                     sc = gen.candidate_scores(gen.copy(prefix_cache), p["suffix_ids"] + before_ids, lc[1])
-                    scores = {LABEL_TEXT[c]: s for c, s in zip(ANSWER_ORDER, sc)}
+                    scores = dict(zip(texts, sc))
+                    # summed sequence log-prob (mean x n_tokens): the mean margin is biased by label length
+                    sums = {t: s * len(c) for t, s, c in zip(texts, sc, lc[1])}
                     margin = sc[0] - sc[1]
             check = {}
             if k < args.check_determinism:
@@ -788,7 +933,7 @@ def main(argv=None, generator_factory=None) -> None:
             rec = {"subject_id": sid, "label": p["target"]["label"], "score": p["target"]["score"],
                    "pred": pred, "pred_text": LABEL_TEXT.get(pred, "INVALID"), "explanation": explanation,
                    "raw_answer": answer, "finished": finished, "n_generated_tokens": len(gen_ids),
-                   "label_logprob": scores, "label_margin": margin,
+                   "label_logprob": scores, "label_margin": margin, "label_logprob_sum": sums,
                    "cited_examples": [{"number": n, "subject_id": shot_ids[n - 1] if 0 < n <= len(shot_ids) else None,
                                        "label": (LABEL_TEXT[p["shots"][n - 1]["label"]]
                                                  if 0 < n <= len(shot_ids) else None)} for n in cites],
@@ -803,12 +948,19 @@ def main(argv=None, generator_factory=None) -> None:
             if rubric:
                 rule_pred, rule_total = (prompt_rubric.rule_label(crit) if args.prompt == "rubric_v1"
                                          else (None, None))
-                rec.update(criteria_scores=crit, model_total=model_total, rule_total=rule_total, rule_pred=rule_pred)
+                rec.update(criteria_scores=crit, model_total=model_total, rule_total=rule_total, rule_pred=rule_pred,
+                           criteria_sum=prompt_rubric.criteria_sum(crit))
             if fourclass:
                 rec["confidence"] = parse_confidence(answer)
+            if reject:
+                rec["abstained"] = abstained
+                if abstained:
+                    rec["pred_text"] = REJECT_TEXT
             if "phq8" in p["target"]:
                 rec["phq8"] = p["target"]["phq8"]
-            if args.dataset != "daic":
+            if "bdi" in p["target"]:
+                rec["bdi"] = p["target"]["bdi"]
+            if args.dataset != "daic" or "fold" in p:
                 rec["example_subjects"] = shot_ids
             if "fold" in p:
                 rec["fold"] = p["fold"]
@@ -827,13 +979,25 @@ def main(argv=None, generator_factory=None) -> None:
     records = [done[s] for s in targets if s in done]
     if records and not (shard and len(records) < len(targets)):
         m = {"dataset": args.dataset,
-             "split": (f"official_{args.targets}" if args.dataset == "daic" else
+             "split": (fold_name if args.dataset == "daic" and folds_protocol
+                       else f"official_{args.targets}" if args.dataset == "daic" else
                        "LoRA outer folds (fold_assignments.csv)" if folds_protocol else "LOPO, all participants"),
              "aggregation": ("headline = fold mean of per-fold strict metrics; top-level = pooled (secondary)"
                              if folds_protocol else
                              "pooled subject-level, one generated answer per subject (INVALID = wrong)"),
              **metrics(records), "complete": len(records) == len(targets),
              "unfinished_answers": sum(not r["finished"] for r in records)}
+        if zs_phq8:  # threshold-free view of the item total (Yes count for yesno)
+            tot = [r.get("phq8_total") for r in records]
+            m["n_phq8_total_missing"] = sum(x is None for x in tot)
+            if all(x is not None for x in tot) and len({r["label"] for r in records}) == 2:
+                m["auroc_phq8_total"] = round(_auroc([r["label"] for r in records], tot), 4)
+            pairs = [(r["phq8_total"], r.get("score") if r.get("score") is not None else r.get("phq8"))
+                     for r in records if r.get("phq8_total") is not None]
+            pairs = [p for p in pairs if p[1] is not None]
+            if len(pairs) > 2:  # questionnaire score: BDI-II (Turkish) or PHQ-8 (DAIC, when attached)
+                m["spearman_phq8_total_vs_score"] = round(_spearman(*zip(*pairs)), 4)
+                m["n_spearman"] = len(pairs)
         if args.prompt == "rubric_v1":
             m["rubric_rule_secondary"] = rubric_rule_metrics(records)
         elif rubric:
@@ -841,8 +1005,11 @@ def main(argv=None, generator_factory=None) -> None:
             m["n_model_total_missing"] = sum(x is None for x in tot)
             if all(x is not None for x in tot) and len({r["label"] for r in records}) == 2:
                 m["auroc_model_total"] = round(_auroc([r["label"] for r in records], tot), 4)
+            m["n_criteria_sum_missing"] = sum(r.get("criteria_sum") is None for r in records)
         if fourclass:
             m["ozy183_confidence"] = confidence_metrics(records)
+        if reject:
+            m["reject"] = reject_metrics(records, args.dataset)
         if folds_protocol:
             m.update(fold_mean_metrics(records))
         (out / "metrics.json").write_text(json.dumps(m, indent=1))
