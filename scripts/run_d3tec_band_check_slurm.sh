@@ -33,6 +33,7 @@ D3TEC_MANIFEST=${D3TEC_MANIFEST:-/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-De
 TURKISH_MANIFEST=${TURKISH_MANIFEST:-/gpfs/projects/etur92/ozu647717/AudioLLM/experiment_runtime/feat-qwen38-standalone-promptcontext-20260922/manifests/turkish/turkish_manifest.jsonl}
 ANDROIDS_MANIFEST=${ANDROIDS_MANIFEST:-/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/outputs/manifests_harmonized/androids/androids_interview_manifest.jsonl}
 FOLDS_CSV=${FOLDS_CSV:-/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/outputs/text_embedding_replication/study/fold_assignments.csv}
+BUILD_PYTHON=${BUILD_PYTHON:-/gpfs/projects/etur92/ozu647717/venvs/qwen_mn5_rebuilt/bin/python}
 VLLM_VENV=${VLLM_VENV:-/gpfs/projects/etur92/ozu659681/arc/venv_vllm}
 
 source "$VLLM_VENV/bin/activate"
@@ -68,7 +69,7 @@ for ARM in $ARMS; do
   MFILE=$(manifest_for_arm "$ARM")
   PFILE="$OUT_ROOT/prompts/prompts_${ARM}.jsonl"
   log "=== Building prompts for $ARM ==="
-  python "$CODE/experiments/d3tec_band_check/run_phq8_items_vllm.py" build \
+  "$BUILD_PYTHON" "$CODE/experiments/d3tec_band_check/run_phq8_items_vllm.py" build \
     --arm "$ARM" \
     --manifest "$MFILE" \
     --folds-csv "$FOLDS_CSV" \
