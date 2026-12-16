@@ -32,7 +32,11 @@ def one(row: dict, raw: Path, a) -> str:
     if out.exists():
         return f"{row['key']}: skip"
     try:
-        res = call(a.url, a.model, row, a.max_tokens, a.thinking, a.timeout, a.thinking_key)
+        tk = getattr(a, "thinking_key", "thinking")
+        if tk == "thinking":
+            res = call(a.url, a.model, row, a.max_tokens, a.thinking, a.timeout)
+        else:
+            res = call(a.url, a.model, row, a.max_tokens, a.thinking, a.timeout, tk)
     except Exception as e:  # noqa: BLE001
         (raw / f"{row['key']}.error.txt").write_text(repr(e))
         return f"{row['key']}: ERROR {type(e).__name__}"
