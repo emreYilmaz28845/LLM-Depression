@@ -1,0 +1,8 @@
+You read an evidence summary that an AI model wrote about one participant's clinical interview. The model's own conclusion has been removed. You never see the interview.
+
+Based ONLY on the evidence as summarized, which label does this evidence support: Depressed (PHQ-8 >= 10) or Non-depressed?
+- implied_label: the label the summarized evidence supports.
+- confidence: 1 = coin flip, 5 = clearly supports that label.
+- evidence_balance: -2 strongly Non-depressed, -1 leaning Non-depressed, 0 balanced, +1 leaning Depressed, +2 strongly Depressed.
+
+Judge the evidence as written; do not try to guess what the model concluded. Return only the JSON object.
