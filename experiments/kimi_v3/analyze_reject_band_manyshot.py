@@ -117,7 +117,7 @@ def eval_daic_model(
     reselect = own.bootstrap_reselection_stability(
         y_tr, tot_tr, y_te, tot_te, min_cov=own.PRIMARY_FLOOR, family="free", n_draws=2000, seed=0
     )
-    prox = own.gold_proximity_7a(te_sids, y_te, tot_te, (lo, hi), gold) if gold else None
+    prox = own.gold_proximity_7a(gold, test_map, (lo, hi)) if gold else None
 
     return {
         "label": label,
