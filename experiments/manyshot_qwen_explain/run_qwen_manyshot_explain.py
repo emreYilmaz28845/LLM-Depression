@@ -99,6 +99,8 @@ REFERENCE_FOLDS_SHA256 = "142dd24e1ac2b732939da79c96161555784f2b2f31e5b6f772d7b7
 # DAIC 5-fold CV over all 189 subjects (Cenk Hoca 2026-12-07: report official test 47 + 5-fold CV 189);
 # daic_cv5_seed100_folds.csv = experiments/papermaxxing/make_daic_cv5_folds.py (stratified by PHQ-8 binary, seed 100).
 DAIC_CV5_FOLDS_SHA256 = "d03818989e9b05a24527a7731a0f4d4b93834090275529736dc0725e6e4b8ea8"
+# DAIC 5-fold CV strictly within official train+dev (n=142, test47 excluded; stratified by PHQ-8 binary, seed 100).
+DAIC_TRAINDEV142_FOLDS_SHA256 = "fc7ff580fecef5ce903241b6c0a76fd4a170ab9148e8e21bcd3da54d9f46aa8b"
 FOLD_DATASET_KEY = {"daic": "daic", "turkish": "turkish", "androids": "androids_interview", "cmdc": "cmdc",
                     "d3tec": "d3tec"}
 HARMONIZED_NAME = {"androids": "androids_interview", "cmdc": "cmdc", "d3tec": "d3tec"}
@@ -258,6 +260,47 @@ def build_fold_tasks(subjects: dict[str, dict], folds: dict[str, dict], shot_see
     return tasks
 
 
+def build_nested_pair_tasks(subjects: dict[str, dict], folds: dict[str, dict], shot_seed: int,
+                            n_shots: int | None = None) -> list[dict]:
+    """--protocol nested-pairs: for every unordered fold pair (a, b) with a < b, shots are the remaining folds
+    F \\ {a, b} in the fixed global order. Targets in fold a get outer_fold=b (used to select outer fold b's
+    reject band without seeing fold b); targets in fold b get outer_fold=a. Tasks are grouped by pair (a, b),
+    so all 10 unordered pairs share 10 contiguous prefixes instead of 20."""
+    order = sorted(subjects.values(), key=lambda s: s["subject_id"])
+    random.Random(shot_seed).shuffle(order)
+    fold_ids = sorted({v["fold"] for v in folds.values()})
+    by_fold: dict[int, list[dict]] = {
+        k: sorted((subjects[sid] for sid, info in folds.items() if info["fold"] == k), key=lambda s: s["subject_id"])
+        for k in fold_ids
+    }
+    pairs = [(a, b) for idx_a, a in enumerate(fold_ids) for b in fold_ids[idx_a + 1:]]
+    tasks: list[dict] = []
+    for pair_idx, (a, b) in enumerate(pairs):
+        shots = [s for s in order if folds[s["subject_id"]]["fold"] not in (a, b)]
+        if n_shots is not None:
+            if not 0 <= n_shots <= len(shots):
+                raise ValueError(f"--n-shots {n_shots} out of range 0..{len(shots)} for pair ({a},{b}).")
+            shots = shots[:n_shots]
+        shot_sids = {s["subject_id"] for s in shots}
+        for target_fold, outer_fold in ((a, b), (b, a)):
+            for t in by_fold[target_fold]:
+                if t["subject_id"] in shot_sids:
+                    raise AssertionError("Nested-pair target is among its own shots.")
+                if any(folds[s["subject_id"]]["fold"] in (target_fold, outer_fold) for s in shots):
+                    raise AssertionError("Nested-pair shots leaked target or outer test fold.")
+                tasks.append({
+                    "target": t,
+                    "shots": shots,
+                    "fold": target_fold,
+                    "inner_fold": target_fold,
+                    "outer_fold": outer_fold,
+                    "pair": f"{a}_{b}",
+                    "pair_idx": pair_idx,
+                    "task_key": f"{t['subject_id']}__out{outer_fold}",
+                })
+    return tasks
+
+
 def build_tasks(dataset: str, subjects: dict[str, dict], shot_seed: int, prompt: str = "v3_advisor",
                 targets_split: str = "test", n_shots: int | None = None) -> list[dict]:
     """One task per target: its shots (fixed global order) and nothing of the target among them."""
@@ -387,11 +430,17 @@ def plan(dataset: str, tasks: list[dict], renderer: Renderer, prompt: str = "v3_
                     raise AssertionError("Shared prefix does not tokenize as a prefix.")
         planned.append({**task, "system_sha256": key, "prefix_ids": prefix, "suffix_ids": suffix,
                         "prefix_sha256": sha256_ids(prefix)})
-    folds = bool(planned) and "fold" in planned[0]  # CV: one prefix per fold (checked below)
+    folds = bool(planned) and ("fold" in planned[0] or "pair" in planned[0])
     one_prefix = len({p["prefix_sha256"] for p in planned}) == 1
     if (dataset == "daic" or prompt in RUBRIC_PROMPTS) and not folds and not one_prefix:
         raise AssertionError("DAIC tasks must share one prefix.")
-    if planned and "fold" in planned[0]:
+    if planned and "pair" in planned[0]:
+        per_pair = defaultdict(set)
+        for p in planned:
+            per_pair[p["pair"]].add(p["prefix_sha256"])
+        if any(len(v) != 1 for v in per_pair.values()):
+            raise AssertionError("Tasks of one nested pair must share one prefix.")
+    elif planned and "fold" in planned[0]:
         per_fold = defaultdict(set)
         for p in planned:
             per_fold[p["fold"]].add(p["prefix_sha256"])
@@ -629,9 +678,10 @@ def reject_metrics(records: list[dict], dataset: str) -> dict:
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--dataset", required=True, choices=DATASETS)
-    p.add_argument("--protocol", choices=("default", "folds"), default="default",
+    p.add_argument("--protocol", choices=("default", "folds", "traindev-folds", "nested-pairs"), default="default",
                    help="default: DAIC official test / Turkish LOPO. folds: LoRA outer folds from --folds-csv "
-                        "(required for androids, cmdc, d3tec).")
+                        "(required for androids, cmdc, d3tec). traindev-folds: DAIC 5-fold CV strictly inside "
+                        "official train+dev (n=142, test47 excluded). nested-pairs: Turkish 10-pair 3-fold nested CV.")
     p.add_argument("--folds-csv", type=Path, help="fold_assignments.csv (sha256 checked).")
     p.add_argument("--manifest", required=True, type=Path)
     p.add_argument("--model-dir", required=True, type=Path)
@@ -704,8 +754,10 @@ def main(argv=None, generator_factory=None) -> None:
                         and args.n_shots is not None and args.n_shots > 0)
     if args.n_shots is not None and args.prompt not in ("v3_advisor", "v3_decide") + REJECT_PROMPTS and not fourclass_cv_cap:
         raise SystemExit("--n-shots needs --prompt v3_advisor or v3_reject (or v3_fourclass with N>0 for DAIC CV).")
-    folds_protocol = args.protocol == "folds"
-    if args.dataset in HARMONIZED_NAME and not folds_protocol:
+    folds_protocol = args.protocol in ("folds", "traindev-folds", "nested-pairs")
+    nested_pairs_protocol = args.protocol == "nested-pairs"
+    traindev_folds_protocol = args.protocol == "traindev-folds"
+    if args.dataset in HARMONIZED_NAME and args.protocol != "folds":
         raise SystemExit(f"--dataset {args.dataset} needs --protocol folds.")
     if args.prompt in REJECT_PROMPTS:  # scores only for the band analysis; never shown in the prompt
         if args.dataset == "turkish":
@@ -719,7 +771,29 @@ def main(argv=None, generator_factory=None) -> None:
             ozy183.attach_bdi(subjects)
         else:
             ozy183.attach_phq(subjects, args.phq_dir)
-    if folds_protocol:
+    if traindev_folds_protocol:
+        if args.dataset != "daic" or args.prompt != "manyshot_phq8":
+            raise SystemExit("--protocol traindev-folds is DAIC manyshot_phq8 only.")
+        if not args.folds_csv:
+            raise SystemExit("--protocol traindev-folds needs --folds-csv.")
+        folds_sha = sha256_file(args.folds_csv)
+        if folds_sha != DAIC_TRAINDEV142_FOLDS_SHA256 and not args.allow_other_manifest:
+            raise SystemExit(f"Fold file sha256 {folds_sha[:12]} is not the traindev142 reference "
+                             f"({DAIC_TRAINDEV142_FOLDS_SHA256[:12]}).")
+        td_subjects = {sid: s for sid, s in subjects.items() if s["split"] in DAIC_SHOT_SPLITS}
+        tasks = build_fold_tasks(td_subjects, load_folds(args.folds_csv, args.dataset, td_subjects),
+                                 args.shot_seed, args.n_shots)
+    elif nested_pairs_protocol:
+        if args.dataset != "turkish" or args.prompt != "manyshot_phq8":
+            raise SystemExit("--protocol nested-pairs is Turkish manyshot_phq8 only.")
+        if not args.folds_csv:
+            raise SystemExit("--protocol nested-pairs needs --folds-csv.")
+        folds_sha = sha256_file(args.folds_csv)
+        if folds_sha != REFERENCE_FOLDS_SHA256 and not args.allow_other_manifest:
+            raise SystemExit(f"Fold file sha256 {folds_sha[:12]} is not the reference ({REFERENCE_FOLDS_SHA256[:12]}).")
+        tasks = build_nested_pair_tasks(subjects, load_folds(args.folds_csv, args.dataset, subjects),
+                                        args.shot_seed, args.n_shots)
+    elif folds_protocol:
         allowed = (("v3_advisor", "v3_decide", "v3_fourclass", "manyshot_phq8") + KIMI_PROMPTS + REJECT_PROMPTS
                    if args.dataset in ("daic", "turkish") else ("v3_advisor",))
         if args.prompt not in allowed or args.targets != "test":
@@ -735,7 +809,11 @@ def main(argv=None, generator_factory=None) -> None:
                                  0 if args.prompt in KIMI_PROMPTS else args.n_shots)
     else:
         tasks = build_tasks(args.dataset, subjects, args.shot_seed, args.prompt, args.targets, args.n_shots)
-    fold_name = ("DAIC 5-fold CV over all 189 (daic_cv5_seed100_folds.csv)" if args.dataset == "daic"
+    fold_name = ("DAIC 5-fold CV inside official train+dev 142 (daic_traindev142_cv5_seed100_folds.csv)"
+                 if traindev_folds_protocol else
+                 "Turkish nested 10-pair 3-fold CV (fold_assignments.csv)"
+                 if nested_pairs_protocol else
+                 "DAIC 5-fold CV over all 189 (daic_cv5_seed100_folds.csv)" if args.dataset == "daic"
                  else "LoRA outer folds (fold_assignments.csv)")
     ms_phq8 = args.prompt == "manyshot_phq8"
     zs_phq8 = args.prompt in PHQ8_PROMPTS or ms_phq8  # item-score parsing and metrics (both PHQ-8 0-3 prompts)
@@ -764,9 +842,10 @@ def main(argv=None, generator_factory=None) -> None:
                 if n == len(lines) - 1 and path != resp_path:
                     continue  # another shard is writing its last line right now
                 raise
-            if r["subject_id"] in done:
-                raise ValueError(f"{r['subject_id']} answered twice (second in {path.name}).")
-            done[r["subject_id"]] = r
+            tkey = r.get("task_key", r["subject_id"])
+            if tkey in done:
+                raise ValueError(f"{tkey} answered twice (second in {path.name}).")
+            done[tkey] = r
 
     if not args.metrics_only:
         from transformers import AutoTokenizer  # noqa: PLC0415
@@ -873,7 +952,9 @@ def main(argv=None, generator_factory=None) -> None:
         slowest = None
         for k, p in enumerate(planned):
             sid = p["target"]["subject_id"]
-            if sid in done or (shard and k % shard[1] != shard[0]):
+            tkey = p.get("task_key", sid)
+            shard_idx = p["pair_idx"] if nested_pairs_protocol else k
+            if tkey in done or (shard and shard_idx % shard[1] != shard[0]):
                 continue
             if args.time_budget_min and slowest is not None and \
                     _clock() - started + 1.15 * slowest > args.time_budget_min * 60:
@@ -964,9 +1045,12 @@ def main(argv=None, generator_factory=None) -> None:
                 rec["example_subjects"] = shot_ids
             if "fold" in p:
                 rec["fold"] = p["fold"]
+            for extra_k in ("task_key", "inner_fold", "outer_fold", "pair"):
+                if extra_k in p:
+                    rec[extra_k] = p[extra_k]
             with resp_path.open("a") as f:
                 f.write(json.dumps(rec) + "\n")
-            done[sid] = rec
+            done[tkey] = rec
             slowest = max(slowest or 0.0, _clock() - t_start)
             print(f"[{k + 1}/{len(planned)}] {sid}: gold={LABEL_TEXT[rec['label']]} pred={rec['pred_text']} "
                   f"tokens={rec['prompt_tokens']}+{len(gen_ids)} {rec['seconds']}", flush=True)
@@ -975,7 +1059,7 @@ def main(argv=None, generator_factory=None) -> None:
                 for c in checks:
                     f.write(json.dumps(c) + "\n")
 
-    targets = [t["target"]["subject_id"] for t in tasks]
+    targets = [t.get("task_key", t["target"]["subject_id"]) for t in tasks]
     records = [done[s] for s in targets if s in done]
     if records and not (shard and len(records) < len(targets)):
         m = {"dataset": args.dataset,
