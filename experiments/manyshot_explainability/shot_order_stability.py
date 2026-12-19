@@ -84,6 +84,15 @@ def load_run(run_dir: Path, dataset: str) -> dict[str, Any]:
             label = int(r["label"])
             pred = r.get("pred")
             strict_pred = int(pred) if pred in (0, 1) else 1 - label
+            phq8_items = r.get("phq8_items")
+            if isinstance(phq8_items, list) and len(phq8_items) == 8 and all(isinstance(v, (int, float)) for v in phq8_items):
+                phq8_total: int | None = int(sum(phq8_items))
+            elif r.get("phq8_total") is not None:
+                phq8_total = int(r["phq8_total"])
+            elif r.get("phq8_sum") is not None:
+                phq8_total = int(r["phq8_sum"])
+            else:
+                phq8_total = None
             records[sid] = {
                 "subject_id": sid,
                 "label": label,
@@ -91,6 +100,7 @@ def load_run(run_dir: Path, dataset: str) -> dict[str, Any]:
                 "strict_pred": strict_pred,
                 "fold": int(r["fold"]) if r.get("fold") is not None else None,
                 "label_margin": float(r["label_margin"]) if r.get("label_margin") is not None else None,
+                "phq8_total": phq8_total,
                 "example_subjects": order,
                 "cited_ids": cited,
                 "explanation": r.get("explanation") or "",
@@ -104,6 +114,34 @@ def load_run(run_dir: Path, dataset: str) -> dict[str, Any]:
         "folds_sha256": run_info.get("folds_sha256"),
         "records": records,
     }
+
+
+def load_zeroshot_run(run_dir: Path) -> dict[str, Any]:
+    """Load a zero-shot reference run directory (no example_subjects required)."""
+    run_dir = Path(run_dir)
+    resp_paths = sorted(run_dir.glob("responses*.jsonl"))
+    if not resp_paths:
+        raise FileNotFoundError(f"No responses*.jsonl found in {run_dir}")
+    records: dict[str, dict[str, Any]] = {}
+    for path in resp_paths:
+        for line in path.read_text().splitlines():
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            sid = str(r["subject_id"])
+            if sid in records:
+                raise ValueError(f"Duplicate subject {sid} in {run_dir}")
+            label = int(r["label"])
+            pred = r.get("pred")
+            strict_pred = int(pred) if pred in (0, 1) else 1 - label
+            records[sid] = {
+                "subject_id": sid,
+                "label": label,
+                "pred": int(pred) if pred in (0, 1) else None,
+                "strict_pred": strict_pred,
+                "fold": int(r["fold"]) if r.get("fold") is not None else None,
+            }
+    return {"dir": str(run_dir), "records": records}
 
 
 def load_k_runs(run_dirs: list[Path], dataset: str) -> list[dict[str, Any]]:
@@ -200,9 +238,11 @@ def paired_bootstrap_diff(
     for k, name in enumerate(("macro_f1", "positive_f1", "uar")):
         diff = bm[:, k] - br[:, k]
         lo, hi = np.percentile(diff, [2.5, 97.5])
+        p_two = float(min(1.0, 2.0 * min(np.mean(diff <= 0), np.mean(diff >= 0))))
         out[name] = {
             "point_diff": round(float(pt_m[k] - pt_r[k]), 4),
             "ci95": [round(float(lo), 4), round(float(hi), 4)],
+            "p_value": round(p_two, 4),
             "strictly_below_zero": bool(hi < 0),
             "excludes_zero": bool(lo > 0 or hi < 0),
         }
@@ -347,6 +387,194 @@ def compute_k5_baseline_metrics(
             "fleiss_kappa": round(float(fleiss_kappa_binary(P)), 4),
         },
         "bootstrap": {"n_boot": n_boot, "seed": boot_seed, "stratified_by_gold_class": True},
+    }
+
+
+def compute_vs_zeroshot(
+    runs: list[dict[str, Any]],
+    zs_run: dict[str, Any],
+    n_boot: int = 5000,
+    boot_seed: int = 0,
+) -> dict[str, Any]:
+    """Compare each shot-order seed and majority vote against a 0-shot reference (paired bootstrap)."""
+    sids = sorted(runs[0]["records"], key=lambda s: (not s.isdigit(), int(s) if s.isdigit() else 0, s))
+    zs_recs = zs_run["records"]
+    missing = set(sids) - set(zs_recs)
+    if missing:
+        raise ValueError(f"Zero-shot run {zs_run['dir']} missing {len(missing)} subjects.")
+    y = np.array([runs[0]["records"][s]["label"] for s in sids], dtype=int)
+    for s in sids:
+        if zs_recs[s]["label"] != runs[0]["records"][s]["label"]:
+            raise ValueError(f"Zero-shot label mismatch on subject {s}.")
+    has_folds = all(runs[0]["records"][s]["fold"] is not None for s in sids)
+    folds = np.array([runs[0]["records"][s]["fold"] for s in sids], dtype=int) if has_folds else None
+    p_zs = np.array([zs_recs[s]["strict_pred"] for s in sids], dtype=int)
+    zs_inv = sum(zs_recs[s]["pred"] is None for s in sids)
+    zs_pooled = binary_strict_metrics(y, p_zs)
+    zs_entry: dict[str, Any] = {"dir": zs_run["dir"], "invalid": zs_inv, "pooled": zs_pooled}
+    if has_folds and folds is not None:
+        fm = fold_mean_strict_metrics(y, p_zs, folds)
+        zs_entry["fold_mean"] = {
+            "macro_f1": fm["fold_mean_macro_f1"],
+            "positive_f1": fm["fold_mean_positive_f1"],
+            "uar": fm["fold_mean_uar"],
+        }
+
+    per_seed = []
+    pred_rows = []
+    for run in runs:
+        p = np.array([run["records"][s]["strict_pred"] for s in sids], dtype=int)
+        pred_rows.append(p)
+        pb = paired_bootstrap_diff(y, p, p_zs, n_boot=n_boot, seed=boot_seed)
+        row: dict[str, Any] = {
+            "shot_seed": run["shot_seed"],
+            "pooled_vs_zeroshot": pb,
+        }
+        if has_folds and folds is not None:
+            fm = fold_mean_strict_metrics(y, p, folds)
+            row["fold_mean_diff_macro_f1"] = round(
+                fm["fold_mean_macro_f1"] - zs_entry["fold_mean"]["macro_f1"], 4
+            )
+        per_seed.append(row)
+
+    P = np.stack(pred_rows, axis=1)
+    k_runs = P.shape[1]
+    maj = np.zeros(len(sids), dtype=int)
+    for i, sid in enumerate(sids):
+        votes = int(P[i].sum())
+        if votes * 2 > k_runs:
+            maj[i] = 1
+        elif votes * 2 < k_runs:
+            maj[i] = 0
+        else:
+            maj[i] = 1 - int(y[i])
+
+    # Paired bootstrap of K-order mean pooled Macro-F1 minus 0-shot pooled Macro-F1
+    idx = _stratified_boot_indices(y, n_boot, boot_seed)
+    yb = y[idx]
+    br = _metrics_vec(yb, p_zs[idx])
+    bm_mean = np.stack([_metrics_vec(yb, P[:, j][idx]) for j in range(k_runs)], axis=0).mean(axis=0)
+    pt_r = _metrics_vec(y, p_zs)
+    pt_m_mean = np.stack([_metrics_vec(y, P[:, j]) for j in range(k_runs)], axis=0).mean(axis=0)
+    k_mean_pb = {}
+    for k_idx, name in enumerate(("macro_f1", "positive_f1", "uar")):
+        diff = bm_mean[:, k_idx] - br[:, k_idx]
+        lo, hi = np.percentile(diff, [2.5, 97.5])
+        p_two = float(min(1.0, 2.0 * min(np.mean(diff <= 0), np.mean(diff >= 0))))
+        k_mean_pb[name] = {
+            "point_diff": round(float(pt_m_mean[k_idx] - pt_r[k_idx]), 4),
+            "ci95": [round(float(lo), 4), round(float(hi), 4)],
+            "p_value": round(p_two, 4),
+            "strictly_below_zero": bool(hi < 0),
+            "excludes_zero": bool(lo > 0 or hi < 0),
+        }
+
+    return {
+        "zeroshot": zs_entry,
+        "per_seed": per_seed,
+        "k_order_mean_vs_zeroshot_pooled": k_mean_pb,
+        "majority_vote_vs_zeroshot_pooled": paired_bootstrap_diff(y, maj, p_zs, n_boot=n_boot, seed=boot_seed),
+        "bootstrap": {"n_boot": n_boot, "seed": boot_seed, "stratified_by_gold_class": True},
+    }
+
+
+def compute_phq8_band_stability(
+    runs: list[dict[str, Any]],
+    band_lo: int,
+    band_hi: int,
+    n_boot: int = 5000,
+    boot_seed: int = 0,
+) -> dict[str, Any]:
+    """Apply a fixed integer PHQ-8 reject band [band_lo, band_hi] across K shot-order seeds."""
+    sids = sorted(runs[0]["records"], key=lambda s: (not s.isdigit(), int(s) if s.isdigit() else 0, s))
+    y = np.array([runs[0]["records"][s]["label"] for s in sids], dtype=int)
+    n = len(sids)
+
+    per_seed = []
+    states = []  # -1 = abstained, 0 = Non-depressed, 1 = Depressed
+    for run in runs:
+        recs = run["records"]
+        totals = [recs[s]["phq8_total"] for s in sids]
+        if any(t is None for t in totals):
+            raise ValueError(f"Run {run['dir']} missing phq8_total/phq8_items for --phq8-band.")
+        t_arr = np.array(totals, dtype=int)
+        p_full = np.array([recs[s]["strict_pred"] for s in sids], dtype=int)
+        decided = (t_arr < band_lo) | (t_arr > band_hi)
+        n_dec = int(decided.sum())
+        dec_m = binary_strict_metrics(y[decided], p_full[decided]) if n_dec > 0 else {
+            "macro_f1": 0.0, "positive_f1": 0.0, "uar": 0.0
+        }
+        n_err = int((p_full[decided] != y[decided]).sum()) if n_dec > 0 else 0
+        sel_risk = round(n_err / n_dec, 4) if n_dec > 0 else 0.0
+        cov = round(n_dec / n, 4)
+
+        # Paired bootstrap: decided Macro-F1 minus full t>=10 Macro-F1
+        idx = _stratified_boot_indices(y, n_boot, boot_seed)
+        yb = y[idx]
+        pb_full = _metrics_vec(yb, p_full[idx])[:, 0]
+        diffs = []
+        for b in range(n_boot):
+            bi = idx[b]
+            dmask = decided[bi]
+            if dmask.sum() > 0:
+                dm = binary_strict_metrics(y[bi][dmask], p_full[bi][dmask])["macro_f1"]
+            else:
+                dm = 0.0
+            diffs.append(dm - float(pb_full[b]))
+        diffs_arr = np.array(diffs)
+        lo, hi = np.percentile(diffs_arr, [2.5, 97.5])
+        p_two = float(min(1.0, 2.0 * min(np.mean(diffs_arr <= 0), np.mean(diffs_arr >= 0))))
+        full_m = binary_strict_metrics(y, p_full)
+
+        per_seed.append({
+            "shot_seed": run["shot_seed"],
+            "n_decided": n_dec,
+            "n_abstained": n - n_dec,
+            "coverage": cov,
+            "selective_risk": sel_risk,
+            "n_errors_decided": n_err,
+            "decided": dec_m,
+            "full": full_m,
+            "delta_vs_full_macro_f1": {
+                "point_diff": round(dec_m["macro_f1"] - full_m["macro_f1"], 4),
+                "ci95": [round(float(lo), 4), round(float(hi), 4)],
+                "p_value": round(p_two, 4),
+            },
+        })
+        st = np.where(decided, p_full, -1)
+        states.append(st)
+
+    S = np.stack(states, axis=1)  # (N, K)
+    unanimous_3way = np.all(S == S[:, [0]], axis=1)
+    abstain_any = np.any(S == -1, axis=1)
+    abstain_all = np.all(S == -1, axis=1)
+
+    def _agg(vals: list[float]) -> dict[str, float]:
+        return {
+            "mean": round(float(np.mean(vals)), 4),
+            "sd": round(float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0, 4),
+            "min": round(float(np.min(vals)), 4),
+            "max": round(float(np.max(vals)), 4),
+        }
+
+    return {
+        "band": [band_lo, band_hi],
+        "n_subjects": n,
+        "k_orders": len(runs),
+        "per_seed": per_seed,
+        "k_order_mean": {
+            "decided_macro_f1": _agg([e["decided"]["macro_f1"] for e in per_seed]),
+            "decided_positive_f1": _agg([e["decided"]["positive_f1"] for e in per_seed]),
+            "decided_uar": _agg([e["decided"]["uar"] for e in per_seed]),
+            "coverage": _agg([e["coverage"] for e in per_seed]),
+            "selective_risk": _agg([e["selective_risk"] for e in per_seed]),
+        },
+        "band_stability": {
+            "n_unanimous_3way": int(unanimous_3way.sum()),
+            "flip_rate_3way": round(1.0 - float(unanimous_3way.mean()), 4),
+            "n_abstained_any_seed": int(abstain_any.sum()),
+            "n_abstained_all_seeds": int(abstain_all.sum()),
+        },
     }
 
 
@@ -707,6 +935,8 @@ def format_markdown_report(
     baseline: dict[str, Any],
     stability: dict[str, Any],
     cosine: dict[str, Any] | None,
+    vs_zeroshot: dict[str, Any] | None = None,
+    phq8_band: dict[str, Any] | None = None,
 ) -> str:
     ds = baseline["dataset"]
     k = baseline["k_orders"]
@@ -727,7 +957,8 @@ def format_markdown_report(
         lines.append(f"| seed {e['shot_seed']} | {m['macro_f1']:.4f} | {m['positive_f1']:.4f} | {m['uar']:.4f} | {e['invalid']} |")
     km = baseline["k_order_mean"][primary]
     lines.append(
-        f"| **K={k} mean ± SD** | **{km['macro_f1']['mean']:.4f} ± {km['macro_f1']['sd']:.4f}** | "
+        f"| **K={k} mean ± SD (min–max)** | **{km['macro_f1']['mean']:.4f} ± {km['macro_f1']['sd']:.4f}** "
+        f"({km['macro_f1']['min']:.4f}–{km['macro_f1']['max']:.4f}) | "
         f"{km['positive_f1']['mean']:.4f} ± {km['positive_f1']['sd']:.4f} | "
         f"{km['uar']['mean']:.4f} ± {km['uar']['sd']:.4f} | — |"
     )
@@ -741,6 +972,77 @@ def format_markdown_report(
         f"- Unanimous decisions: `{dst['n_unanimous']}/{baseline['n_subjects']}` "
         f"(flip rate `{dst['flip_rate']:.1%}`, mean pairwise agreement `{dst['pairwise_agreement_mean']:.1%}`, "
         f"Fleiss' κ `{dst['fleiss_kappa']:.3f}`).",
+    ]
+
+    if vs_zeroshot is not None:
+        zs = vs_zeroshot["zeroshot"]
+        zs_p = zs[primary]
+        lines += [
+            "",
+            f"### Paired Bootstrap vs 0-Shot Reference (`{primary}` Macro-F1 = `{zs_p['macro_f1']:.4f}`, "
+            f"pooled = `{zs['pooled']['macro_f1']:.4f}`, invalid = `{zs['invalid']}`, B={vs_zeroshot['bootstrap']['n_boot']})",
+            "",
+            "| Run | Δ Macro-F1 (pooled) | 95% CI (pooled) | p (two-sided) |"
+            + (" Δ Macro-F1 (fold-mean) |" if primary == "fold_mean" else ""),
+            "|---|---|---|---|" + ("---|" if primary == "fold_mean" else ""),
+        ]
+        for row in vs_zeroshot["per_seed"]:
+            m = row["pooled_vs_zeroshot"]["macro_f1"]
+            fm_col = f" {row['fold_mean_diff_macro_f1']:+.4f} |" if primary == "fold_mean" else ""
+            lines.append(
+                f"| seed {row['shot_seed']} | {m['point_diff']:+.4f} | "
+                f"[{m['ci95'][0]:+.4f}, {m['ci95'][1]:+.4f}] | {m['p_value']:.4f} |{fm_col}"
+            )
+        km_zs = vs_zeroshot["k_order_mean_vs_zeroshot_pooled"]["macro_f1"]
+        fm_mean_col = f" {km['macro_f1']['mean'] - zs_p['macro_f1']:+.4f} |" if primary == "fold_mean" else ""
+        lines.append(
+            f"| **K={k} mean** | **{km_zs['point_diff']:+.4f}** | "
+            f"[{km_zs['ci95'][0]:+.4f}, {km_zs['ci95'][1]:+.4f}] | {km_zs['p_value']:.4f} |{fm_mean_col}"
+        )
+        mv_zs = vs_zeroshot["majority_vote_vs_zeroshot_pooled"]["macro_f1"]
+        fm_mv_col = f" {mv['macro_f1'] - zs_p['macro_f1']:+.4f} |" if primary == "fold_mean" else ""
+        lines.append(
+            f"| **Majority vote** | **{mv_zs['point_diff']:+.4f}** | "
+            f"[{mv_zs['ci95'][0]:+.4f}, {mv_zs['ci95'][1]:+.4f}] | {mv_zs['p_value']:.4f} |{fm_mv_col}"
+        )
+
+    if phq8_band is not None:
+        lo, hi = phq8_band["band"]
+        lines += [
+            "",
+            f"## 1b. Fixed PHQ-8 Reject Band `[{lo}, {hi}]` Across Shot Orders",
+            "",
+            "| Run | Decided Macro-F1 / Pos-F1 | Decided UAR | Coverage | Selective Risk | Δ vs Full `t>=10` [95% CI] (p) |",
+            "|---|---|---|---|---|---|",
+        ]
+        for e in phq8_band["per_seed"]:
+            d = e["decided"]
+            dv = e["delta_vs_full_macro_f1"]
+            lines.append(
+                f"| seed {e['shot_seed']} | {d['macro_f1']:.4f} / {d['positive_f1']:.4f} | {d['uar']:.4f} | "
+                f"{e['coverage']:.1%} ({e['n_decided']}/{phq8_band['n_subjects']}) | "
+                f"{e['selective_risk']:.4f} ({e['n_errors_decided']}/{e['n_decided']}) | "
+                f"{dv['point_diff']:+.4f} [{dv['ci95'][0]:+.4f}, {dv['ci95'][1]:+.4f}] ({dv['p_value']:.4f}) |"
+            )
+        bm = phq8_band["k_order_mean"]
+        lines.append(
+            f"| **K={k} mean ± SD (min–max)** | "
+            f"**{bm['decided_macro_f1']['mean']:.4f} ± {bm['decided_macro_f1']['sd']:.4f}** "
+            f"({bm['decided_macro_f1']['min']:.4f}–{bm['decided_macro_f1']['max']:.4f}) / "
+            f"{bm['decided_positive_f1']['mean']:.4f} ± {bm['decided_positive_f1']['sd']:.4f} | "
+            f"{bm['decided_uar']['mean']:.4f} ± {bm['decided_uar']['sd']:.4f} | "
+            f"{bm['coverage']['mean']:.1%} ± {bm['coverage']['sd']:.1%} | "
+            f"{bm['selective_risk']['mean']:.4f} ± {bm['selective_risk']['sd']:.4f} | — |"
+        )
+        bs = phq8_band["band_stability"]
+        lines += [
+            "",
+            f"- 3-way band state (Depressed / Non-depressed / Abstained) unanimous: "
+            f"`{bs['n_unanimous_3way']}/{phq8_band['n_subjects']}` (flip rate `{bs['flip_rate_3way']:.1%}`; "
+            f"abstained in ≥1 seed: `{bs['n_abstained_any_seed']}`, all seeds: `{bs['n_abstained_all_seeds']}`).",
+        ]
+
+    lines += [
         "",
         "## 2. Citation Stability & Position Bias",
         "",
@@ -748,6 +1050,18 @@ def format_markdown_report(
         f"`{stability['pairwise_summary']['mean_jaccard']}` (≥1 overlap share: `{stability['pairwise_summary']['mean_overlap_share']}`).",
         f"- Mean pairwise Spearman ρ: by example (content) `{stability['pairwise_summary']['mean_spearman_by_example']}`, "
         f"by slot (position) `{stability['pairwise_summary']['mean_spearman_by_slot']}`.",
+        "",
+        "| Seed | Total cites | Targets citing | Distinct examples | First-10% slot share | Median pos pct |",
+        "|---|---|---|---|---|---|",
+    ]
+    for ps in stability["per_seed"]:
+        f10 = f"{ps['first_10pct_slot_share']:.1%}" if ps["first_10pct_slot_share"] is not None else "—"
+        mp = f"{ps['median_position_percentile']:.4f}" if ps["median_position_percentile"] is not None else "—"
+        lines.append(
+            f"| seed {ps['shot_seed']} | {ps['total_citations']} | {ps['targets_citing']} | "
+            f"{ps['distinct_examples_cited']} | {f10} | {mp} |"
+        )
+    lines += [
         "",
         "| Threshold | Targets with consensus | Total consensus cites | Median mean-pos across orders | Share mean-pos ≤ 0.10 |",
         "|---|---|---|---|---|",
@@ -797,6 +1111,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="2+ run directories (--shot-seed 0..K-1) for the same dataset & protocol.")
     ap.add_argument("--manifest", type=Path, help="Reference manifest JSONL (required for cosine similarity).")
     ap.add_argument("--emb-cache", type=Path, help="Optional frozen Qwen3.8 embedding cache directory.")
+    ap.add_argument("--zeroshot-dir", type=Path, help="Optional 0-shot reference run directory for paired bootstrap.")
+    ap.add_argument("--phq8-band", nargs=2, type=int, metavar=("LO", "HI"),
+                    help="Optional fixed PHQ-8 reject band [LO, HI] (e.g. --phq8-band 8 9).")
     ap.add_argument("--out-dir", required=True, type=Path)
     ap.add_argument("--thresholds", nargs="+", type=int, default=[2, 3])
     ap.add_argument("--n-boot", type=int, default=5000)
@@ -811,6 +1128,17 @@ def main(argv=None) -> None:
     baseline = compute_k5_baseline_metrics(runs, args.dataset, n_boot=args.n_boot, boot_seed=args.boot_seed)
     stability, per_target = compute_citation_stability(runs, thresholds=thresholds)
 
+    vs_zeroshot = None
+    if args.zeroshot_dir is not None:
+        zs_run = load_zeroshot_run(args.zeroshot_dir)
+        vs_zeroshot = compute_vs_zeroshot(runs, zs_run, n_boot=args.n_boot, boot_seed=args.boot_seed)
+
+    phq8_band = None
+    if args.phq8_band is not None:
+        phq8_band = compute_phq8_band_stability(
+            runs, args.phq8_band[0], args.phq8_band[1], n_boot=args.n_boot, boot_seed=args.boot_seed
+        )
+
     cosine = None
     if args.manifest is not None:
         tx, lab, emb = load_transcripts_and_embeddings(args.dataset, args.manifest, args.emb_cache)
@@ -822,6 +1150,10 @@ def main(argv=None) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "k5_baseline_metrics.json").write_text(json.dumps(baseline, indent=2) + "\n")
     (out / "citation_stability.json").write_text(json.dumps(stability, indent=2) + "\n")
+    if vs_zeroshot is not None:
+        (out / "vs_zeroshot_bootstrap.json").write_text(json.dumps(vs_zeroshot, indent=2) + "\n")
+    if phq8_band is not None:
+        (out / "phq8_band_stability.json").write_text(json.dumps(phq8_band, indent=2) + "\n")
     (out / "consensus_citations.json").write_text(
         json.dumps(
             {
@@ -838,7 +1170,7 @@ def main(argv=None) -> None:
     )
     if cosine is not None:
         (out / "consensus_cosine.json").write_text(json.dumps(cosine, indent=2) + "\n")
-    report = format_markdown_report(baseline, stability, cosine)
+    report = format_markdown_report(baseline, stability, cosine, vs_zeroshot=vs_zeroshot, phq8_band=phq8_band)
     (out / "report.md").write_text(report)
     print(report)
 

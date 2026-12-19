@@ -220,3 +220,57 @@ def test_judge_consensus_citations_ab_symmetry_and_guards(tmp_path: Path) -> Non
     assert summary["mean_scores"]["consensus"]["citation_validity"] == 5.0
     assert summary["mean_scores"]["seed0"]["citation_validity"] == 3.0
     assert (out_dir / "JUDGE_CONSENSUS.md").exists()
+
+
+def test_vs_zeroshot_and_phq8_band_stability(tmp_path: Path) -> None:
+    shots = ["e1", "e2", "e3", "e4"]
+    zs_dir = tmp_path / "zs"
+    zs_dir.mkdir()
+    zs_recs = [
+        {"subject_id": "t1", "label": 1, "pred": 1},
+        {"subject_id": "t2", "label": 1, "pred": 0},
+        {"subject_id": "t3", "label": 0, "pred": 0},
+        {"subject_id": "t4", "label": 0, "pred": 1},
+    ]
+    (zs_dir / "responses.jsonl").write_text("\n".join(json.dumps(r) for r in zs_recs) + "\n")
+
+    run_dirs = []
+    # Seed 0: t1=14(1), t2=9(0, in band [8,9]), t3=2(0), t4=8(0, in band [8,9]) -> decided {t1,t3} 100% acc
+    # Seed 1: t1=12(1), t2=10(1), t3=3(0), t4=9(0, in band [8,9]) -> decided {t1,t2,t3} 100% acc
+    seed_specs = [
+        (0, [(1, 1, [2, 2, 2, 2, 2, 2, 1, 1]), (1, 0, [1, 1, 1, 1, 1, 1, 1, 2]),
+             (0, 0, [0, 0, 0, 0, 0, 0, 1, 1]), (0, 0, [1, 1, 1, 1, 1, 1, 1, 1])]),
+        (1, [(1, 1, [2, 2, 2, 1, 1, 1, 1, 2]), (1, 1, [2, 2, 1, 1, 1, 1, 1, 1]),
+             (0, 0, [1, 0, 0, 0, 0, 0, 1, 1]), (0, 0, [1, 1, 1, 1, 1, 1, 1, 2])]),
+    ]
+    for seed, rows in seed_specs:
+        d = tmp_path / f"seed_{seed}"
+        d.mkdir()
+        (d / "run_info.json").write_text(json.dumps({"shot_seed": seed, "example_subjects": shots}))
+        recs = [
+            {
+                "subject_id": f"t{i+1}",
+                "label": lab,
+                "pred": pred,
+                "phq8_items": items,
+                "cited_examples": [],
+            }
+            for i, (lab, pred, items) in enumerate(rows)
+        ]
+        (d / "responses.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+        run_dirs.append(d)
+
+    runs = sos.load_k_runs(run_dirs, "daic")
+    zs = sos.load_zeroshot_run(zs_dir)
+    vs_zs = sos.compute_vs_zeroshot(runs, zs, n_boot=200, boot_seed=0)
+    assert len(vs_zs["per_seed"]) == 2
+    assert vs_zs["per_seed"][1]["pooled_vs_zeroshot"]["macro_f1"]["point_diff"] > 0
+
+    band = sos.compute_phq8_band_stability(runs, 8, 9, n_boot=200, boot_seed=0)
+    assert band["band"] == [8, 9]
+    assert band["per_seed"][0]["n_decided"] == 2
+    assert band["per_seed"][0]["decided"]["macro_f1"] == 1.0
+    assert band["per_seed"][1]["n_decided"] == 3
+    assert band["per_seed"][1]["decided"]["macro_f1"] == 1.0
+    assert band["band_stability"]["n_abstained_all_seeds"] == 1
+
