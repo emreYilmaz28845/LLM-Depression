@@ -15,6 +15,7 @@ import json
 import math
 import random
 from collections import Counter
+from math import comb
 from pathlib import Path
 from typing import Any
 
@@ -327,6 +328,43 @@ def eval_band_on_split(y: list[int], tot: list[float | None], band: tuple[int, i
     return ev
 
 
+def random_abstention_exact_p(y: list[int], p: list[int], keep_idx: list[int]) -> tuple[float, float]:
+    """Exact P(random subset of the same size is at least as good as `keep_idx`).
+
+    Returns (P(macro-F1 >= observed), P(risk <= observed)). Every subset of size
+    len(keep_idx) is counted through its confusion cells, and the observed value is
+    not rounded, so subsets that tie with it are counted.
+    """
+    cells = [0, 0, 0, 0]  # tp, fp, fn, tn
+    obs = [0, 0, 0, 0]
+    keep = set(keep_idx)
+    for i, (yi, pi) in enumerate(zip(y, p)):
+        c = (0 if yi == 1 else 1) if pi == 1 else (2 if yi == 1 else 3)
+        cells[c] += 1
+        obs[c] += i in keep
+
+    def score(tp: int, fp: int, fn: int, tn: int) -> tuple[float, float]:
+        f1_1 = 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else 0.0
+        f1_0 = 2 * tn / (2 * tn + fp + fn) if (2 * tn + fp + fn) else 0.0
+        return (f1_0 + f1_1) / 2.0, (fp + fn) / max(tp + fp + fn + tn, 1)
+
+    obs_mf1, obs_risk = score(*obs)
+    k = len(keep)
+    n_mf1 = n_risk = 0
+    for tp in range(min(k, cells[0]) + 1):
+        for fp in range(min(k - tp, cells[1]) + 1):
+            for fn in range(min(k - tp - fp, cells[2]) + 1):
+                tn = k - tp - fp - fn
+                if tn > cells[3]:
+                    continue
+                ways = comb(cells[0], tp) * comb(cells[1], fp) * comb(cells[2], fn) * comb(cells[3], tn)
+                mf1, risk = score(tp, fp, fn, tn)
+                n_mf1 += ways * (mf1 >= obs_mf1 - 1e-12)
+                n_risk += ways * (risk <= obs_risk + 1e-12)
+    total = comb(len(y), k)
+    return n_mf1 / total, n_risk / total
+
+
 def random_abstention_baseline(
     y: list[int], p: list[int], n_keep: int, n_draws: int = 10000, seed: int = 0
 ) -> dict[str, Any]:
@@ -560,8 +598,7 @@ def compare_mask_against_baselines(
 
     # 2. Random abstention at matched coverage
     rand_raw = random_abstention_baseline(y, p10, n_keep, n_draws=10000, seed=seed)
-    p_rand_mf1 = sum(1 for x in rand_raw["_mf1_samples"] if x >= band_ev["macro_f1"]) / len(rand_raw["_mf1_samples"])
-    p_rand_risk = sum(1 for x in rand_raw["_risk_samples"] if x <= band_ev["risk"]) / len(rand_raw["_risk_samples"])
+    p_rand_mf1, p_rand_risk = random_abstention_exact_p(y, p10, keep_idx)
     rand_summary = {k: v for k, v in rand_raw.items() if not k.startswith("_")}
     rand_summary["delta_macro_f1_band_minus_rand"] = round(band_ev["macro_f1"] - rand_summary["macro_f1_mean"], 4)
     rand_summary["empirical_p_mf1_ge_band"] = round(p_rand_mf1, 4)
