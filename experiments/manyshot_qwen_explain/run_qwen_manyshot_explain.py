@@ -72,10 +72,12 @@ from experiments.manyshot_qwen_explain import ozy183, prompt_phq8_yesno, prompt_
 # v3_reject (C1, Cenk Hoca 2026-12-10) = v3_advisor with a third answer label "Can't tell"; binary example labels.
 PROMPTS = ("v3_advisor", "zeroshot_phq8", "rubric_v1", "v3_fourclass", "v3_exclude", "rubric_v2_fourclass",
            "rubric_v2_exclude", "rubric_kimi", "v3_reject", "v3_reject_lf", "v3_reject_v2", "zeroshot_phq8_yesno",
-           "rubric_kimi_yesno", "rubric_kimi_tx", "manyshot_phq8", "v3_decide")
+           "rubric_kimi_yesno", "rubric_kimi_tx", "manyshot_phq8", "v3_decide",
+           "zeroshot_phq8_total", "manyshot_phq8_total")
 # v3_decide (Cenk Hoca 2026-12-14): v3 zero-/many-shot text without the explanation request; answer {"label": ...} only.
 # zeroshot_phq8_yesno (Cenk Hoca 2026-12-10) = zeroshot_phq8 with Yes/No items instead of 0-3 (prompt_phq8_yesno.py).
-PHQ8_PROMPTS = ("zeroshot_phq8", "zeroshot_phq8_yesno")
+PHQ8_PROMPTS = ("zeroshot_phq8", "zeroshot_phq8_yesno", "zeroshot_phq8_total")
+PHQ8_TOTAL_PROMPTS = ("zeroshot_phq8_total", "manyshot_phq8_total")
 # manyshot_phq8 (user 2026-12-13): the zeroshot_phq8 0-3 item prompt after the same labelled examples as v3_advisor
 # (same shots and order: DAIC 142 train+dev, Turkish LOPO 119). Examples carry only the binary label (Turkish has no
 # PHQ-8 items); the label rule stays item sum >= 10, fixed before the run (prompt_phq8_yesno.manyshot_phq8_system).
@@ -390,11 +392,17 @@ class Renderer:
 
 
 def prompt_texts(dataset: str, task: dict, prompt: str = "v3_advisor") -> tuple[str, str]:
+    if prompt == "zeroshot_phq8_total":
+        return (prompt_phq8_yesno.phq8_total_system_prompt(dataset),
+                claude_prompts.target_block(task["target"], zero_shot=True))
     if prompt in PHQ8_PROMPTS:
         return (prompt_phq8_yesno.phq8_system_prompt(dataset, prompt == "zeroshot_phq8_yesno"),
                 claude_prompts.target_block(task["target"], zero_shot=True))
     if prompt == "manyshot_phq8":
         return (prompt_phq8_yesno.manyshot_phq8_system(dataset, shot_block(task["shots"])),
+                target_block(task["target"], zero_shot=not task["shots"]))
+    if prompt == "manyshot_phq8_total":
+        return (prompt_phq8_yesno.manyshot_phq8_total_system(dataset, shot_block(task["shots"])),
                 target_block(task["target"], zero_shot=not task["shots"]))
     if prompt in RUBRIC_PROMPTS:
         return (prompt_rubric.system_prompt(dataset, prompt, task.get("fold")),
@@ -772,8 +780,8 @@ def main(argv=None, generator_factory=None) -> None:
         else:
             ozy183.attach_phq(subjects, args.phq_dir)
     if traindev_folds_protocol:
-        if args.dataset != "daic" or args.prompt != "manyshot_phq8":
-            raise SystemExit("--protocol traindev-folds is DAIC manyshot_phq8 only.")
+        if args.dataset != "daic" or args.prompt not in ("manyshot_phq8", "manyshot_phq8_total"):
+            raise SystemExit("--protocol traindev-folds is DAIC manyshot_phq8 / manyshot_phq8_total only.")
         if not args.folds_csv:
             raise SystemExit("--protocol traindev-folds needs --folds-csv.")
         folds_sha = sha256_file(args.folds_csv)
@@ -784,8 +792,8 @@ def main(argv=None, generator_factory=None) -> None:
         tasks = build_fold_tasks(td_subjects, load_folds(args.folds_csv, args.dataset, td_subjects),
                                  args.shot_seed, args.n_shots)
     elif nested_pairs_protocol:
-        if args.dataset != "turkish" or args.prompt != "manyshot_phq8":
-            raise SystemExit("--protocol nested-pairs is Turkish manyshot_phq8 only.")
+        if args.dataset != "turkish" or args.prompt not in ("manyshot_phq8", "manyshot_phq8_total"):
+            raise SystemExit("--protocol nested-pairs is Turkish manyshot_phq8 / manyshot_phq8_total only.")
         if not args.folds_csv:
             raise SystemExit("--protocol nested-pairs needs --folds-csv.")
         folds_sha = sha256_file(args.folds_csv)
@@ -794,7 +802,8 @@ def main(argv=None, generator_factory=None) -> None:
         tasks = build_nested_pair_tasks(subjects, load_folds(args.folds_csv, args.dataset, subjects),
                                         args.shot_seed, args.n_shots)
     elif folds_protocol:
-        allowed = (("v3_advisor", "v3_decide", "v3_fourclass", "manyshot_phq8") + KIMI_PROMPTS + REJECT_PROMPTS
+        allowed = (("v3_advisor", "v3_decide", "v3_fourclass", "manyshot_phq8", "manyshot_phq8_total")
+                   + KIMI_PROMPTS + REJECT_PROMPTS
                    if args.dataset in ("daic", "turkish") else ("v3_advisor",))
         if args.prompt not in allowed or args.targets != "test":
             raise SystemExit("--protocol folds: v3_advisor (all datasets), v3_fourclass (DAIC CV, Turkish), "
@@ -815,8 +824,9 @@ def main(argv=None, generator_factory=None) -> None:
                  if nested_pairs_protocol else
                  "DAIC 5-fold CV over all 189 (daic_cv5_seed100_folds.csv)" if args.dataset == "daic"
                  else "LoRA outer folds (fold_assignments.csv)")
-    ms_phq8 = args.prompt == "manyshot_phq8"
-    zs_phq8 = args.prompt in PHQ8_PROMPTS or ms_phq8  # item-score parsing and metrics (both PHQ-8 0-3 prompts)
+    ms_phq8 = args.prompt in ("manyshot_phq8", "manyshot_phq8_total")
+    phq8_total_only = args.prompt in PHQ8_TOTAL_PROMPTS
+    zs_phq8 = args.prompt in PHQ8_PROMPTS or ms_phq8  # PHQ-8 score parsing and metrics
     yesno = args.prompt == "zeroshot_phq8_yesno"
     zs_v3 = args.n_shots == 0
     rubric = args.prompt in RUBRIC_PROMPTS
@@ -824,7 +834,9 @@ def main(argv=None, generator_factory=None) -> None:
     reject = args.prompt in REJECT_PROMPTS
     sys_text = (system_prompt_decide(args.dataset, 0 if args.n_shots == 0 else 1) if args.prompt == "v3_decide" else
                 system_prompt_reject(args.dataset, 0 if zs_v3 else 1, args.prompt == "v3_reject_lf", args.prompt == "v3_reject_v2") if reject else
-                prompt_phq8_yesno.manyshot_phq8_system(args.dataset, "<examples>") if ms_phq8 else
+                prompt_phq8_yesno.manyshot_phq8_total_system(args.dataset, "<examples>") if args.prompt == "manyshot_phq8_total" else
+                prompt_phq8_yesno.manyshot_phq8_system(args.dataset, "<examples>") if args.prompt == "manyshot_phq8" else
+                prompt_phq8_yesno.phq8_total_system_prompt(args.dataset) if args.prompt == "zeroshot_phq8_total" else
                 prompt_phq8_yesno.phq8_system_prompt(args.dataset, yesno) if zs_phq8 else
                 prompt_rubric.system_prompt(args.dataset, args.prompt, tasks[0].get("fold")) if rubric else
                 system_prompt_zeroshot(args.dataset) if zs_v3 else
@@ -861,6 +873,10 @@ def main(argv=None, generator_factory=None) -> None:
                             "Qwen3.8-27B with the Kimi K3.1 rubric from DAIC train+dev (no examples)")
                            if args.prompt in KIMI_PROMPTS else
                            "Qwen3.8-27B with the Opus rubric (no examples)" if rubric else
+                           "Qwen3.8-27B many-shot direct PHQ-8 total score 0-24 (label = total >= 10)"
+                           if args.prompt == "manyshot_phq8_total" else
+                           "Qwen3.8-27B zero-shot direct PHQ-8 total score 0-24 (label = total >= 10)"
+                           if args.prompt == "zeroshot_phq8_total" else
                            "Qwen3.8-27B many-shot PHQ-8 item scores 0-3 (label = sum >= 10)" if ms_phq8 else
                            "Qwen3.8-27B v3 prompt, decide only (no explanation)" if args.prompt == "v3_decide" else
                            "Qwen3.8-27B many-shot with generated explanation (advisor prompt)"),
@@ -869,8 +885,13 @@ def main(argv=None, generator_factory=None) -> None:
                            if folds_protocol else
                            "official train+dev shots (fixed order), official test targets" if args.dataset == "daic"
                            else "LOPO: each participant classified after the other 119")
-                          + "; examples with binary labels, answer = PHQ-8 item scores 0-3, label = sum >= 10")
+                          + ("; examples with binary labels, answer = direct PHQ-8 total 0-24, label = total >= 10"
+                             if phq8_total_only else
+                             "; examples with binary labels, answer = PHQ-8 item scores 0-3, label = sum >= 10"))
                          if ms_phq8 else
+                         "zero-shot direct PHQ-8 total 0-24 (label = total >= 10), "
+                         + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
+                         if phq8_total_only else
                          f"zero-shot PHQ-8 items Yes/No (label = Yes count >= {prompt_phq8_yesno.YES_THRESHOLD}), "
                          + (f"official {args.targets} subjects" if args.dataset == "daic" else "all participants")
                          if yesno else
@@ -894,7 +915,7 @@ def main(argv=None, generator_factory=None) -> None:
                          else ("LOPO: each participant classified after the other 119" if args.n_shots is None
                                else f"LOPO: each participant classified after the first {args.n_shots} of the other "
                                     "119 (fixed order, target removed)")),
-            "prompt_version": args.prompt if ms_phq8 else ((("zeroshot_phq8_yesno" if yesno else "claude_zeroshot_v4")
+            "prompt_version": args.prompt if (ms_phq8 or phq8_total_only) else ((("zeroshot_phq8_yesno" if yesno else "claude_zeroshot_v4")
                                 if args.dataset == "daic" else args.prompt + "_turkish") if zs_phq8 else args.prompt if rubric
                                else (args.prompt + "_zeroshot" if zs_v3 else args.prompt) if reject
                                else f"{PROMPT_VERSION}_zeroshot" if zs_v3
@@ -973,9 +994,12 @@ def main(argv=None, generator_factory=None) -> None:
             t_gen = time.time() - t0 - t_prefix
             answer = tok.decode([i for i in gen_ids if i not in eos], skip_special_tokens=False)
             items = None
+            direct_total = None
             crit, model_total = None, None
             if yesno:
                 pred, explanation, items = prompt_phq8_yesno.parse_yesno_answer(answer)
+            elif phq8_total_only:
+                pred, explanation, direct_total = prompt_phq8_yesno.parse_total_answer(answer)
             elif zs_phq8:
                 pred, explanation, items = claude_prompts.parse_items_answer(answer)
             elif rubric:
@@ -1024,7 +1048,9 @@ def main(argv=None, generator_factory=None) -> None:
                                "total": round(time.time() - t0, 1)}}
             if hasattr(gen, "peak_gb"):
                 rec["peak_gpu_gb"] = gen.peak_gb()
-            if zs_phq8:
+            if phq8_total_only:
+                rec["phq8_total"] = direct_total
+            elif zs_phq8:
                 rec["phq8_items"], rec["phq8_total"] = items, (sum(items) if items is not None else None)
             if rubric:
                 rule_pred, rule_total = (prompt_rubric.rule_label(crit) if args.prompt == "rubric_v1"

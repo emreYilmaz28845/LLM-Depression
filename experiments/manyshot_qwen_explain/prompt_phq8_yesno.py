@@ -69,3 +69,56 @@ MANYSHOT_NOTE = ("Below are numbered labelled examples: transcripts of other par
 
 def manyshot_phq8_system(dataset: str, examples: str) -> str:
     return phq8_system_prompt(dataset, False) + "\n\n" + MANYSHOT_NOTE + "\n\n" + examples
+
+
+# Direct PHQ-8 total score (2026-12-22): controlled ablation against item-by-item PHQ-8 scoring
+# (zeroshot_phq8 / manyshot_phq8). Same head, same binary-labelled examples and order, same label rule
+# (phq8_total >= 10 computed in code); only the 8-item breakdown is replaced by a single 0-24 integer total.
+PHQ8_TOTAL_THRESHOLD = 10
+SYSTEM_PROMPT_PHQ8_TOTAL = claude_prompts._ZS_HEAD + (
+    "Estimate the participant's overall PHQ-8 total score (an integer from 0 to 24) about the last two weeks, "
+    "using what the transcript says. Do not score the 8 items separately; give a single PHQ-8 total score directly. "
+    "If the transcript has limited direct evidence for some symptoms, give your best overall estimate and say so in "
+    "the explanation.\n\n"
+    "Answer with exactly one JSON object and nothing else:\n"
+    '{"phq8_total": <integer 0-24>, "explanation": "<3-6 sentences>"}\n'
+    "The explanation must cite the transcript evidence behind the score."
+)
+MANYSHOT_TOTAL_NOTE = (
+    "Below are numbered labelled examples: transcripts of other participants of this study, each followed "
+    "by that participant's true label. Use them to see what the evidence for each label looks like in "
+    "these interviews, then estimate the final participant's PHQ-8 total score in the format above."
+)
+
+
+def phq8_total_system_prompt(dataset: str) -> str:
+    if dataset == "daic":
+        return SYSTEM_PROMPT_PHQ8_TOTAL
+    if dataset == "turkish":
+        assert SYSTEM_PROMPT_PHQ8_TOTAL.startswith(claude_prompts._ZS_HEAD)
+        return TURKISH_HEAD + SYSTEM_PROMPT_PHQ8_TOTAL[len(claude_prompts._ZS_HEAD):]
+    raise ValueError("PHQ-8 total prompts: DAIC or Turkish only.")
+
+
+def manyshot_phq8_total_system(dataset: str, examples: str) -> str:
+    return phq8_total_system_prompt(dataset) + "\n\n" + MANYSHOT_TOTAL_NOTE + "\n\n" + examples
+
+
+def parse_total_answer(text: str) -> tuple[int | None, str, int | None]:
+    """Direct PHQ-8 total score (int 0..24) from the last JSON object; label = total >= 10. None = INVALID."""
+    for m in reversed(list(re.finditer(r"\{.*?\}", text, flags=re.S))):
+        try:
+            obj = json.loads(re.sub(r",\s*\}$", "}", m.group(0)))
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict) or "phq8_total" not in obj:
+            continue
+        raw = obj.get("phq8_total")
+        val: int | None = None
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            val = raw
+        elif isinstance(raw, str) and re.fullmatch(r"\d+", raw.strip()):
+            val = int(raw.strip())
+        if val is not None and 0 <= val <= 24:
+            return int(val >= PHQ8_TOTAL_THRESHOLD), str(obj.get("explanation", "")).strip(), val
+    return None, "", None

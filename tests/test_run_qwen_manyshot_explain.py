@@ -1140,3 +1140,64 @@ def test_v3_decide_prompt_is_v3_without_explanation():
         assert "xplain" not in m and "Label: Non-depressed" in m
         assert m.split("\n\n")[:2] == p.system_prompt(d).split("\n\n")[:2]
     assert p.parse_answer('{"label": "Non-depressed"}') == (0, "")
+
+
+def test_phq8_total_direct_zeroshot_and_manyshot(tmp_path, monkeypatch):
+    """2026-12-22: direct PHQ-8 total (0-24) twin of zeroshot_phq8 / manyshot_phq8; label = total >= 10."""
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_phq8_yesno as yn
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    # Parser edge cases: valid int/str, boundary 9 vs 10, out-of-range, bool, float, invalid JSON
+    assert yn.parse_total_answer('{"phq8_total": 9, "explanation": "mild"}') == (0, "mild", 9)
+    assert yn.parse_total_answer('{"phq8_total": 10, "explanation": "mod",}') == (1, "mod", 10)
+    assert yn.parse_total_answer('{"phq8_total": "24", "explanation": "max"}') == (1, "max", 24)
+    assert yn.parse_total_answer('{"phq8_total": 0, "explanation": "zero"}') == (0, "zero", 0)
+    assert yn.parse_total_answer('{"phq8_total": 25, "explanation": "bad"}') == (None, "", None)
+    assert yn.parse_total_answer('{"phq8_total": -1, "explanation": "bad"}') == (None, "", None)
+    assert yn.parse_total_answer('{"phq8_total": true, "explanation": "bad"}') == (None, "", None)
+    assert yn.parse_total_answer('{"phq8_total": 10.5, "explanation": "bad"}') == (None, "", None)
+
+    manifest = tmp_path / "daic.jsonl"
+    rows = [
+        {"subject_id": "101", "split_original": "train", "label": 0, "full_participant_transcript": "words of 101"},
+        {"subject_id": "102", "split_original": "val", "label": 1, "full_participant_transcript": "words of 102"},
+        {"subject_id": "201", "split_original": "test", "label": 0, "full_participant_transcript": "words of 201"},
+        {"subject_id": "202", "split_original": "test", "label": 1, "full_participant_transcript": "words of 202"},
+    ]
+    manifest.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    FakeGenerator.answers = {
+        "201": json.dumps({"phq8_total": 4, "explanation": "low symptoms"}),
+        "202": json.dumps({"phq8_total": 16, "explanation": "high symptoms"}),
+    }
+
+    # Zero-shot direct total
+    zs_out = tmp_path / "zs_total"
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--out-dir", str(zs_out), "--prompt", "zeroshot_phq8_total"],
+             generator_factory=FakeGenerator)
+    zs_recs = {r["subject_id"]: r for r in map(json.loads, (zs_out / "responses.jsonl").read_text().splitlines())}
+    assert {s: (r["phq8_total"], r["pred"]) for s, r in zs_recs.items()} == {"201": (4, 0), "202": (16, 1)}
+    assert all("phq8_items" not in r for r in zs_recs.values())
+    zs_info = json.loads((zs_out / "run_info.json").read_text())
+    assert zs_info["prompt_version"] == "zeroshot_phq8_total" and zs_info["n_shots"] == {"min": 0, "max": 0}
+    assert json.loads((zs_out / "metrics.json").read_text())["auroc_phq8_total"] == 1.0
+
+    # Many-shot direct total (shares one prefix across DAIC test targets)
+    ms_out = tmp_path / "ms_total"
+    mod.main(["--dataset", "daic", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--out-dir", str(ms_out), "--prompt", "manyshot_phq8_total",
+              "--shot-seed", "0"],
+             generator_factory=FakeGenerator)
+    ms_recs = {r["subject_id"]: r for r in map(json.loads, (ms_out / "responses.jsonl").read_text().splitlines())}
+    assert {s: (r["phq8_total"], r["pred"]) for s, r in ms_recs.items()} == {"201": (4, 0), "202": (16, 1)}
+    ms_info = json.loads((ms_out / "run_info.json").read_text())
+    assert ms_info["prompt_version"] == "manyshot_phq8_total"
+    assert ms_info["n_shots"] == {"min": 2, "max": 2} and ms_info["prefix_sha256_unique"] == 1
+    assert set(ms_info["example_subjects"]) == {"101", "102"}
+    assert json.loads((ms_out / "metrics.json").read_text())["auroc_phq8_total"] == 1.0
+    sysm, _ = mod.prompt_texts("daic", {"target": {"text": "x"}, "shots": [
+        {"subject_id": "101", "text": "ta", "label": 1}]}, "manyshot_phq8_total")
+    assert sysm.startswith(yn.phq8_total_system_prompt("daic")) and yn.MANYSHOT_TOTAL_NOTE in sysm
+    assert "Items:" not in sysm and sysm.endswith("### Example 1\nTranscript:\nta\nLabel: Depressed")
