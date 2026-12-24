@@ -1201,3 +1201,72 @@ def test_phq8_total_direct_zeroshot_and_manyshot(tmp_path, monkeypatch):
         {"subject_id": "101", "text": "ta", "label": 1}]}, "manyshot_phq8_total")
     assert sysm.startswith(yn.phq8_total_system_prompt("daic")) and yn.MANYSHOT_TOTAL_NOTE in sysm
     assert "Items:" not in sysm and sysm.endswith("### Example 1\nTranscript:\nta\nLabel: Depressed")
+
+
+def test_phq8_total_direct_turkish_zeroshot_and_folds(tmp_path, monkeypatch):
+    """Todo #44 (2026-12-24): Turkish direct PHQ-8 total (0-24) zero-shot and 5-fold many-shot."""
+    import transformers
+
+    from experiments.manyshot_qwen_explain import prompt_phq8_yesno as yn
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: FakeTokenizer())
+    manifest = tmp_path / "turkish.jsonl"
+    rows = []
+    # 4 subjects across 2 folds; BDI >= 17 is the canonical Turkish ground-truth label
+    specs = [("t1", 5.0, 0), ("t2", 25.0, 0), ("t3", 10.0, 1), ("t4", 30.0, 1)]
+    for sid, bdi, _ in specs:
+        for cond in ("pos_only_t17", "negative_only_t17"):
+            rows.append({
+                "dataset": "turkish", "subject_id": sid, "dataset_variant": cond,
+                "sample_id": f"{sid}_{cond}_1", "chunk_id": "1", "question_id": "",
+                "audio_path": f"/a/{sid}_{cond}.wav", "transcript": f"words of {sid}",
+                "label": int(bdi >= 17), "score": bdi,
+            })
+    manifest.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    folds_csv = tmp_path / "folds.csv"
+    fold_lines = ["dataset,fold,role,subject_id,label"]
+    for f in (0, 1):
+        for sid, bdi, sf in specs:
+            role = "test" if sf == f else "train"
+            fold_lines.append(f"turkish,{f},{role},{sid},{int(bdi >= 17)}")
+    folds_csv.write_text("\n".join(fold_lines) + "\n")
+
+    FakeGenerator.answers = {
+        "t1": json.dumps({"phq8_total": 4, "explanation": "mild"}),
+        "t2": json.dumps({"phq8_total": 14, "explanation": "moderate"}),
+        "t3": json.dumps({"phq8_total": 6, "explanation": "low"}),
+        "t4": json.dumps({"phq8_total": 18, "explanation": "high"}),
+    }
+
+    # Zero-shot direct total on Turkish
+    zs_out = tmp_path / "tr_zs_total"
+    mod.main(["--dataset", "turkish", "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--out-dir", str(zs_out), "--prompt", "zeroshot_phq8_total"],
+             generator_factory=FakeGenerator)
+    zs_info = json.loads((zs_out / "run_info.json").read_text())
+    assert zs_info["prompt_version"] == "zeroshot_phq8_total"
+    assert zs_info["system_prompt"].startswith(yn.TURKISH_HEAD)
+    assert "BDI >= 17" in zs_info["system_prompt"]
+    assert zs_info["n_shots"] == {"min": 0, "max": 0}
+    zs_m = json.loads((zs_out / "metrics.json").read_text())
+    assert zs_m["auroc_phq8_total"] == 1.0 and zs_m["spearman_phq8_total_vs_score"] == 1.0
+
+    # Many-shot direct total on Turkish with --protocol folds (leakage-free)
+    ms_out = tmp_path / "tr_ms_total"
+    mod.main(["--dataset", "turkish", "--protocol", "folds", "--folds-csv", str(folds_csv),
+              "--manifest", str(manifest), "--model-dir", str(tmp_path),
+              "--allow-other-manifest", "--out-dir", str(ms_out), "--prompt", "manyshot_phq8_total",
+              "--shot-seed", "0"],
+             generator_factory=FakeGenerator)
+    ms_info = json.loads((ms_out / "run_info.json").read_text())
+    assert ms_info["prompt_version"] == "manyshot_phq8_total"
+    assert ms_info["system_prompt"].startswith(yn.TURKISH_HEAD)
+    assert ms_info["prefix_sha256_unique"] == 2
+    assert ms_info["n_shots"] == {"min": 2, "max": 2}
+    ms_recs = {r["subject_id"]: r for r in map(json.loads, (ms_out / "responses.jsonl").read_text().splitlines())}
+    assert set(ms_recs["t1"]["example_subjects"]) == {"t3", "t4"}
+    assert set(ms_recs["t3"]["example_subjects"]) == {"t1", "t2"}
+    ms_m = json.loads((ms_out / "metrics.json").read_text())
+    assert ms_m["fold_mean_macro_f1"] == 1.0 and ms_m["auroc_phq8_total"] == 1.0
+    assert ms_m["spearman_phq8_total_vs_score"] == 1.0
