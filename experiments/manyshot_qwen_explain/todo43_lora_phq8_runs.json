@@ -1,0 +1,37 @@
+[
+  {
+    "name": "daic_s1337",
+    "dataset": "daic",
+    "manifest": "/gpfs/projects/etur92/ozu647717/AudioLLM/experiment_runtime/feat-qwen38-standalone-promptcontext-20260922/manifests/daic/daic_manifest.jsonl",
+    "adapter_dir": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/output_model/text_accum4w10_rerun_native_20261021/text_only/daic/a4w10_daic_text_only_native_s1337_f0_r1/fold_0/best_model",
+    "out_dir": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/outputs/todo43_lora_phq8_20261224/daic_s1337"
+  },
+  {
+    "name": "daic_s2024",
+    "dataset": "daic",
+    "manifest": "/gpfs/projects/etur92/ozu647717/AudioLLM/experiment_runtime/feat-qwen38-standalone-promptcontext-20260922/manifests/daic/daic_manifest.jsonl",
+    "adapter_dir": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/output_model/text_accum4w10_rerun_native_20261021/text_only/daic/a4w10_daic_text_only_native_s2024_f0_r1/fold_0/best_model",
+    "out_dir": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/outputs/todo43_lora_phq8_20261224/daic_s2024"
+  },
+  {
+    "name": "daic_s7",
+    "dataset": "daic",
+    "manifest": "/gpfs/projects/etur92/ozu647717/AudioLLM/experiment_runtime/feat-qwen38-standalone-promptcontext-20260922/manifests/daic/daic_manifest.jsonl",
+    "adapter_dir": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/output_model/text_accum4w10_rerun_native_20261021/text_only/daic/a4w10_daic_text_only_native_s7_f0_r2/fold_0/best_model",
+    "out_dir": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/outputs/todo43_lora_phq8_20261224/daic_s7"
+  },
+  {
+    "name": "turkish_s1337",
+    "dataset": "turkish",
+    "manifest": "/gpfs/projects/etur92/ozu647717/AudioLLM/experiment_runtime/feat-qwen38-standalone-promptcontext-20260922/manifests/turkish/turkish_manifest.jsonl",
+    "folds_csv": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/deployments/todo43_lora_phq8_20261224/fold_assignments.csv",
+    "adapter_by_fold": {
+      "0": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/output_model/text_accum4w10_rerun_native_20261021/text_only/turkish/a4w10_turkish_text_only_native_s1337_f0_r1/fold_0/best_model",
+      "1": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/output_model/text_accum4w10_rerun_native_20261021/text_only/turkish/a4w10_turkish_text_only_native_s1337_f1_r1/fold_1/best_model",
+      "2": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/output_model/text_accum4w10_rerun_native_20261021/text_only/turkish/a4w10_turkish_text_only_native_s1337_f2_r1/fold_2/best_model",
+      "3": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/output_model/text_accum4w10_rerun_native_20261021/text_only/turkish/a4w10_turkish_text_only_native_s1337_f3_r1/fold_3/best_model",
+      "4": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/output_model/text_accum4w10_rerun_native_20261021/text_only/turkish/a4w10_turkish_text_only_native_s1337_f4_r1/fold_4/best_model"
+    },
+    "out_dir": "/gpfs/projects/etur92/ozu647717/AudioLLM/LLM-Depression/outputs/todo43_lora_phq8_20261224/turkish_s1337"
+  }
+]
