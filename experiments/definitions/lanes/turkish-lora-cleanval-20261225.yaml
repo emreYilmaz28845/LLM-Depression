@@ -1,0 +1,11 @@
+schema_version: audiollm.experiment_lane.v1
+experiment_id: turkish-lora-cleanval-20261225
+slug: turkish-lora-cleanval-20261225
+tier: 1
+branch: agent/exp-turkish-lora-cleanval-20261225
+worktree: /home/emre/Projects/AudioLLM/worktrees/LLM-Depression-exp-turkish-lora-cleanval-20261225
+parent_branch: a2ece6d
+parent_sha: a2ece6d3c6fcbf654eb28f956047169644367efc
+created_at_utc: "2026-12-25T15:13:53Z"
+experiment_group_path: experiments/definitions/turkish-lora-cleanval-20261225.yaml
+type: competing

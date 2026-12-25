@@ -1,0 +1,34 @@
+schema_version: audiollm.experiment_group.v1
+group_id: turkish-lora-cleanval-20261225
+title: Turkish text LoRA with the epoch chosen inside the training subjects
+research_question: >-
+  What macro-F1 does the Turkish text-only Qwen3.8-27B LoRA model reach when the epoch is
+  chosen on an inner validation split of the training subjects instead of on the reported
+  outer fold?
+dataset: turkish
+baseline: >-
+  Campaign text_accum4w10_rerun_native_20261021, runs
+  a4w10_turkish_text_only_native_s{7,1337,2024}_f{0..4}_r1 (cv_protocol train_val; epoch
+  chosen on the reported fold; seed-mean fold-mean macro-F1 0.743).
+treatment: >-
+  The same source commit for training code, manifest, outer folds, seeds and recipe with
+  cv_protocol train_val_test and inner_val_ratio 0.2. The inner split uses split seed 1337
+  plus the fold, so it is the same for all three training seeds.
+expected_seeds: [7, 1337, 2024]
+expected_folds: [0, 1, 2, 3, 4]
+primary_metric:
+  namespace: headline/binary_strict
+  name: macro_f1
+  backend: likelihood
+  aggregation: subject_level
+  evaluation_view: harmonized_all_windows_full_coverage
+runs:
+  - logical_run: turkish_text_cleanval
+    dataset: turkish
+    modality: text_only
+    config: configs/experiments/text_accum4/turkish_pooled_t17_text_only_harmonized_selmacrof1_likelihood_v1_promptcontext_v1_qwen38_27b_accum4w10_cleanval.yaml
+    folds: [0, 1, 2, 3, 4]
+    endpoint: outer_fold_test_partition
+    folds_note: >-
+      Seed 1337 fold 0 runs first as a technical check only and counts as one of the 15
+      runs. No setting is changed after seeing any score.
