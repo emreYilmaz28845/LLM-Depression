@@ -1,0 +1,281 @@
+"""Decision models on DAIC-WOZ transcripts: zero-shot scoring and LoRA fine-tuning, direct label only.
+
+One yes/no question per participant ("would this participant score PHQ-8 >= 10?"). The option with the
+higher probability wins; no threshold is tuned. Question and state are the text of the 2026-12-17 pilot.
+
+  zeroshot: score every participant with the released weights.
+  lora:     train on the official train split (107), pick the epoch on the official dev split (35) by
+            macro-F1, then score the official test split (47) once with the picked adapter.
+
+Recipe = the Qwen3.8-27B DAIC text LoRA recipe (rank 16, alpha 32, dropout .05, lr 2e-4, warmup .1,
+effective batch 16, up to 20 epochs, patience 3). Currently supports Nemotron 3.5 Decision.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import random
+import time
+from pathlib import Path
+
+CONTEXT = ("Semi-structured clinical interview (DAIC-WOZ), participant-only transcript. "
+           "Evaluate the participant's state over the last two weeks.")
+QUESTION = ("Based on the participant's current symptoms in the last two weeks described in this interview "
+            "transcript, would this participant score PHQ-8 >= 10 (Depressed)?")
+LORA_TARGETS = r"model\.layers\.\d+\.(?:self_attn\.(?:q_proj|k_proj|v_proj|o_proj)|mlp\.(?:gate_proj|up_proj|down_proj))"
+SPLIT_SIZES = {"train": 107, "val": 35, "test": 47}
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def load_subjects(manifest: Path) -> list[dict]:
+    subjects: dict[str, dict] = {}
+    for line in manifest.read_text().splitlines():
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        rec = {"subject_id": str(r["subject_id"]), "split": str(r["split_original"]), "label": int(r["label"]),
+               "transcript": r["full_participant_transcript"]}
+        if subjects.setdefault(rec["subject_id"], rec) != rec:
+            raise ValueError("Manifest rows of one participant disagree on split, label or transcript.")
+        if not rec["transcript"].strip():
+            raise ValueError("Empty transcript.")
+    order = {"train": 0, "val": 1, "test": 2}
+    return sorted(subjects.values(), key=lambda s: (order[s["split"]], int(s["subject_id"])))
+
+
+def build_request(transcript: str) -> dict:
+    return {"state": {"context": CONTEXT, "transcript": transcript},
+            "questions": {"depressed": {"type": "noul", "instructions": QUESTION}}}
+
+
+def metrics(rows: list[dict]) -> dict:
+    y = [r["label"] for r in rows]
+    p = [r["p_depressed"] for r in rows]
+    pred = [int(v > 0.5) for v in p]
+    tp = sum(a and b for a, b in zip(y, pred))
+    fp = sum((not a) and b for a, b in zip(y, pred))
+    fn = sum(a and (not b) for a, b in zip(y, pred))
+    tn = len(y) - tp - fp - fn
+
+    def f1(t, a, b):
+        return 2 * t / (2 * t + a + b) if t else 0.0
+
+    pos = [v for v, a in zip(p, y) if a]
+    neg = [v for v, a in zip(p, y) if not a]
+    auroc = (sum((a > b) + 0.5 * (a == b) for a in pos for b in neg) / (len(pos) * len(neg))
+             if pos and neg else None)
+    return {"n": len(y), "n_pos": len(pos), "pred_pos": sum(pred), "errors": fp + fn,
+            "macro_f1": (f1(tp, fp, fn) + f1(tn, fn, fp)) / 2, "pos_f1": f1(tp, fp, fn),
+            "uar": (tp / len(pos) + tn / len(neg)) / 2 if pos and neg else None, "auroc": auroc,
+            "brier": sum((v - a) ** 2 for v, a in zip(p, y)) / len(y)}
+
+
+def compare_with_reference(rows: list[dict], reference: Path) -> dict:
+    ref = {str(r["subject_id"]): r for r in map(json.loads, reference.read_text().splitlines())}
+    common = [r for r in rows if r["subject_id"] in ref]
+    diffs = [abs(r["p_depressed"] - ref[r["subject_id"]]["noul_depressed"]) for r in common]
+    return {"n": len(common),
+            "same_transcript": sum(r["transcript_sha256"] == ref[r["subject_id"]]["transcript_sha256"] for r in common),
+            "max_abs_diff": max(diffs), "mean_abs_diff": sum(diffs) / len(diffs),
+            "decision_flips": sum((r["p_depressed"] > 0.5) != (ref[r["subject_id"]]["noul_depressed"] > 0.5)
+                                  for r in common)}
+
+
+def lr_factor(step: int, total: int, warmup: int) -> float:
+    """Linear warmup then linear decay to zero; ``step`` counts optimizer steps already taken."""
+    if step < warmup:
+        return (step + 1) / warmup
+    return max(0.0, (total - step) / max(1, total - warmup))
+
+
+def batches(indices: list[int], size: int) -> list[list[int]]:
+    return [indices[i:i + size] for i in range(0, len(indices), size)]
+
+
+class Nemotron:
+    def __init__(self, path: str):
+        import torch
+        from transformers import AutoModel, AutoTokenizer
+        self.torch = torch
+        self.tokenizer = AutoTokenizer.from_pretrained(path)
+        self.model = AutoModel.from_pretrained(path, trust_remote_code=True, dtype=torch.bfloat16).to("cuda")
+        self.model.eval()
+
+    def encode(self, transcript: str) -> dict:
+        (batch,) = self.model.prepare_decisions(build_request(transcript), tokenizer=self.tokenizer)
+        return batch.model_inputs
+
+    def logits(self, inputs: dict):
+        """Two option logits in (non-depressed, depressed) order; the released temperature for noul is 1."""
+        return self.model(**inputs).float()
+
+
+def score(backend, subjects: list[dict]) -> list[dict]:
+    torch = backend.torch
+    backend.model.eval()
+    out = []
+    for s in subjects:
+        inputs = backend.encode(s["transcript"])
+        with torch.inference_mode():
+            logits = backend.logits(inputs)
+        if logits.shape != (2,) or not torch.isfinite(logits).all():
+            raise RuntimeError("Expected two finite option logits.")
+        out.append({"subject_id": s["subject_id"], "split": s["split"], "label": s["label"],
+                    "p_depressed": float(logits.softmax(-1)[1]), "logits": logits.tolist(),
+                    "n_tokens": int(inputs["input_ids"].shape[1]),
+                    "transcript_sha256": sha256_text(s["transcript"])})
+    return out
+
+
+def write_jsonl(path: Path, rows: list[dict]) -> None:
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def by_split(rows: list[dict]) -> dict:
+    return {sp: metrics([r for r in rows if r["split"] == sp])
+            for sp in SPLIT_SIZES if any(r["split"] == sp for r in rows)}
+
+
+def train(backend, subjects: list[dict], args, out: Path) -> dict:
+    torch = backend.torch
+    from peft import LoraConfig, get_peft_model, get_peft_model_state_dict, set_peft_model_state_dict
+    tr = [s for s in subjects if s["split"] == "train"]
+    dev = [s for s in subjects if s["split"] == "val"]
+    test = [s for s in subjects if s["split"] == "test"]
+    if args.limit:
+        tr, dev, test = tr[:args.limit], dev[:args.limit], []
+    peft_model = get_peft_model(backend.model, LoraConfig(
+        r=16, lora_alpha=32, lora_dropout=0.05, bias="none", target_modules=LORA_TARGETS))
+    n_layers = backend.model.config.num_hidden_layers
+    n_lora = sum(1 for n, _ in backend.model.named_modules() if n.endswith("lora_A"))
+    if n_lora != 7 * n_layers:
+        raise RuntimeError(f"LoRA reached {n_lora} modules, expected {7 * n_layers}.")
+    backend.model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    params = [p for p in backend.model.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0)
+    steps_per_epoch = math.ceil(len(tr) / args.batch)
+    total = steps_per_epoch * args.epochs
+    warmup = max(1, round(0.1 * total))
+    inputs = [backend.encode(s["transcript"]) for s in tr]
+    rng = random.Random(args.seed)
+    history, best, best_state, stale, step = [], None, None, 0, 0
+    for epoch in range(1, args.epochs + 1):
+        t0 = time.time()
+        order = list(range(len(tr)))
+        rng.shuffle(order)
+        backend.model.train()
+        losses = []
+        for group in batches(order, args.batch):
+            for g in opt.param_groups:
+                g["lr"] = args.lr * lr_factor(step, total, warmup)
+            for i in group:
+                target = torch.tensor([tr[i]["label"]], device="cuda")
+                loss = torch.nn.functional.cross_entropy(backend.logits(inputs[i])[None], target)
+                if not torch.isfinite(loss):
+                    raise RuntimeError("Non-finite loss.")
+                (loss / len(group)).backward()
+                losses.append(loss.item())
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            opt.step()
+            opt.zero_grad(set_to_none=True)
+            step += 1
+        dev_rows = score(backend, dev)
+        m = metrics(dev_rows)
+        dev_nll = -sum(math.log(max(r["p_depressed"] if r["label"] else 1 - r["p_depressed"], 1e-12))
+                       for r in dev_rows) / len(dev_rows)
+        history.append({"epoch": epoch, "train_loss": sum(losses) / len(losses), "dev_nll": dev_nll, "dev": m,
+                        "seconds": time.time() - t0, "peak_gb": torch.cuda.max_memory_allocated() / 1e9})
+        print(json.dumps(history[-1]), flush=True)
+        (out / "history.json").write_text(json.dumps(history, indent=1))
+        if best is None or m["macro_f1"] > best["dev"]["macro_f1"]:
+            best, stale = history[-1], 0
+            best_state = {k: v.detach().cpu().clone() for k, v in get_peft_model_state_dict(peft_model).items()}
+            write_jsonl(out / "dev_predictions.jsonl", dev_rows)
+        else:
+            stale += 1
+            if stale >= args.patience:
+                break
+    set_peft_model_state_dict(peft_model, best_state)
+    peft_model.save_pretrained(out / "best_adapter")
+    check = metrics(score(backend, dev))
+    result = {"best_epoch": best["epoch"], "epochs_run": len(history), "optimizer_steps": step,
+              "dev_at_best": best["dev"], "dev_reloaded": check}
+    if check != best["dev"]:
+        raise RuntimeError(f"Reloaded best adapter does not reproduce its dev metrics: {check}")
+    if test:
+        rows = score(backend, test)
+        write_jsonl(out / "test_predictions.jsonl", rows)
+        result["test"] = metrics(rows)
+    return result
+
+
+def main(argv=None) -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("mode", choices=("zeroshot", "lora"))
+    p.add_argument("--model", required=True)
+    p.add_argument("--manifest", type=Path, required=True)
+    p.add_argument("--manifest-sha256", required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--reference", type=Path, help="Pilot jsonl to compare with, participant by participant.")
+    p.add_argument("--seed", type=int, default=1337)
+    p.add_argument("--epochs", type=int, default=20)
+    p.add_argument("--patience", type=int, default=3)
+    p.add_argument("--batch", type=int, default=16)
+    p.add_argument("--lr", type=float, default=2e-4)
+    p.add_argument("--limit", type=int, default=0, help="Smoke run: first N of train and dev, test never scored.")
+    p.add_argument("--code-commit", default="unknown")
+    args = p.parse_args(argv)
+    sha = sha256_file(args.manifest)
+    if sha != args.manifest_sha256:
+        raise SystemExit(f"Manifest sha256 is {sha}")
+    subjects = load_subjects(args.manifest)
+    sizes = {sp: sum(s["split"] == sp for s in subjects) for sp in SPLIT_SIZES}
+    if sizes != SPLIT_SIZES:
+        raise SystemExit(f"Unexpected split sizes {sizes}")
+    args.out.mkdir(parents=True, exist_ok=True)
+    import peft
+    import torch
+    import transformers
+    random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
+    config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
+    config.update(question=QUESTION, context=CONTEXT, versions={
+        "torch": torch.__version__, "transformers": transformers.__version__, "peft": peft.__version__},
+        gpu=torch.cuda.get_device_name(0))
+    (args.out / "run_config.json").write_text(json.dumps(config, indent=1))
+    t0 = time.time()
+    backend = Nemotron(args.model)
+    load_s = time.time() - t0
+    t0 = time.time()
+    if args.mode == "zeroshot":
+        if args.limit:
+            subjects = [s for s in subjects if s["split"] == "train"][:args.limit]
+        rows = score(backend, subjects)
+        write_jsonl(args.out / "predictions.jsonl", rows)
+        result = {"metrics": by_split(rows)}
+        if args.reference:
+            result["vs_pilot"] = compare_with_reference(rows, args.reference)
+    else:
+        result = train(backend, subjects, args, args.out)
+    result.update(load_seconds=load_s, run_seconds=time.time() - t0,
+                  peak_gb=torch.cuda.max_memory_allocated() / 1e9)
+    (args.out / "summary.json").write_text(json.dumps(result, indent=1))
+    print(json.dumps(result, indent=1), flush=True)
+
+
+if __name__ == "__main__":
+    main()

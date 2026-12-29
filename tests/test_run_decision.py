@@ -1,0 +1,62 @@
+import json
+import re
+
+import pytest
+
+from experiments.decision_models import run_decision as rd
+
+
+def row(label, p, sid="1"):
+    return {"subject_id": sid, "label": label, "p_depressed": p, "split": "test", "transcript_sha256": "x"}
+
+
+def test_metrics_highest_probability_wins():
+    m = rd.metrics([row(1, .9), row(1, .4), row(0, .1), row(0, .6)])
+    assert (m["pred_pos"], m["errors"]) == (2, 2)
+    assert m["macro_f1"] == pytest.approx(.5)
+    assert m["auroc"] == pytest.approx(.75)
+    assert m["brier"] == pytest.approx((.01 + .36 + .01 + .36) / 4)
+
+
+def test_metrics_no_positive_prediction():
+    m = rd.metrics([row(1, .2), row(0, .1), row(0, .1)])
+    assert m["pos_f1"] == 0 and m["macro_f1"] == pytest.approx(.4)
+
+
+def test_batches_cover_everyone_once():
+    b = rd.batches(list(range(107)), 16)
+    assert len(b) == 7 and len(b[-1]) == 11
+    assert sorted(i for g in b for i in g) == list(range(107))
+
+
+def test_lr_schedule():
+    f = [rd.lr_factor(s, 140, 14) for s in range(140)]
+    assert 0 < f[0] < f[13] == 1.0
+    assert all(a >= b for a, b in zip(f[13:], f[14:])) and f[-1] > 0
+
+
+def test_lora_targets():
+    ok = re.compile(rd.LORA_TARGETS)
+    assert ok.fullmatch("model.layers.33.self_attn.q_proj")
+    assert ok.fullmatch("model.layers.0.mlp.down_proj")
+    assert not ok.fullmatch("lm_head")
+
+
+def test_load_subjects_and_conflicts(tmp_path):
+    def rec(sid, split, label):
+        return json.dumps({"subject_id": sid, "split_original": split, "label": label,
+                           "full_participant_transcript": "hello"})
+    f = tmp_path / "m.jsonl"
+    f.write_text("\n".join([rec(400, "test", 0), rec(301, "train", 1), rec(301, "train", 1)]))
+    assert [s["subject_id"] for s in rd.load_subjects(f)] == ["301", "400"]
+    f.write_text("\n".join([rec(301, "train", 1), rec(301, "test", 1)]))
+    with pytest.raises(ValueError):
+        rd.load_subjects(f)
+
+
+def test_reference_comparison(tmp_path):
+    f = tmp_path / "r.jsonl"
+    f.write_text(json.dumps({"subject_id": "1", "noul_depressed": .6, "transcript_sha256": "x"}))
+    c = rd.compare_with_reference([row(1, .45)], f)
+    assert c["decision_flips"] == 1 and c["same_transcript"] == 1
+    assert c["max_abs_diff"] == pytest.approx(.15)
