@@ -39,7 +39,24 @@ def test_lora_targets():
     ok = re.compile(rd.LORA_TARGETS)
     assert ok.fullmatch("model.layers.33.self_attn.q_proj")
     assert ok.fullmatch("model.layers.0.mlp.down_proj")
+    assert ok.fullmatch("model.language_model.layers.7.self_attn.v_proj")
+    assert ok.fullmatch("language_model.layers.7.mlp.up_proj")
     assert not ok.fullmatch("lm_head")
+    assert not ok.fullmatch("model.vision_tower.encoder.layers.7.self_attn.q_proj")
+    assert not ok.fullmatch("model.layers.1.linear_attn.out_proj")
+
+
+def test_lora_module_counts():
+    names = [f"model.layers.{i}.mlp.{p}.lora_A" for i in range(4) for p in ("gate_proj", "up_proj", "down_proj")]
+    names += [f"model.layers.3.self_attn.{p}.lora_A" for p in ("q_proj", "k_proj", "v_proj", "o_proj")]
+    reached = rd.lora_modules(names)
+    rd.check_lora_modules(reached, 4, ["linear_attention"] * 3 + ["full_attention"], False)
+    with pytest.raises(RuntimeError):
+        rd.check_lora_modules(reached, 4, [], False)
+
+
+def test_tie_counts_as_depressed():
+    assert rd.metrics([row(1, .5), row(0, .4)])["errors"] == 0
 
 
 def test_load_subjects_and_conflicts(tmp_path):

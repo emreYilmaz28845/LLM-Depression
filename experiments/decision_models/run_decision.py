@@ -1,14 +1,15 @@
 """Decision models on DAIC-WOZ transcripts: zero-shot scoring and LoRA fine-tuning, direct label only.
 
 One yes/no question per participant ("would this participant score PHQ-8 >= 10?"). The option with the
-higher probability wins; no threshold is tuned. Question and state are the text of the 2026-12-17 pilot.
+higher probability wins, an exact tie counts as depressed (as in the pilot); no threshold is tuned. Question and state are the text of the 2026-12-17 pilot.
 
   zeroshot: score every participant with the released weights.
   lora:     train on the official train split (107), pick the epoch on the official dev split (35) by
             macro-F1, then score the official test split (47) once with the picked adapter.
 
 Recipe = the Qwen3.8-27B DAIC text LoRA recipe (rank 16, alpha 32, dropout .05, lr 2e-4, warmup .1,
-effective batch 16, up to 20 epochs, patience 3). Currently supports Nemotron 3.5 Decision.
+effective batch 16, up to 20 epochs, patience 3; full-attention projections and MLPs only). ``--backend`` picks the
+model family: nemotron, onejev (Elephant-1, Bison-1), strands, pplx (see backends.py).
 """
 from __future__ import annotations
 
@@ -24,7 +25,8 @@ CONTEXT = ("Semi-structured clinical interview (DAIC-WOZ), participant-only tran
            "Evaluate the participant's state over the last two weeks.")
 QUESTION = ("Based on the participant's current symptoms in the last two weeks described in this interview "
             "transcript, would this participant score PHQ-8 >= 10 (Depressed)?")
-LORA_TARGETS = r"model\.layers\.\d+\.(?:self_attn\.(?:q_proj|k_proj|v_proj|o_proj)|mlp\.(?:gate_proj|up_proj|down_proj))"
+LORA_TARGETS = r"(?:model\.)?(?:language_model\.)?layers\.\d+\.(?:self_attn\.(?:q_proj|k_proj|v_proj|o_proj)|mlp\.(?:gate_proj|up_proj|down_proj))"
+MAX_VERIFY_GAP = 0.05  # bf16 kernel rounding moves probabilities by up to about .03
 SPLIT_SIZES = {"train": 107, "val": 35, "test": 47}
 
 
@@ -64,7 +66,7 @@ def build_request(transcript: str) -> dict:
 def metrics(rows: list[dict]) -> dict:
     y = [r["label"] for r in rows]
     p = [r["p_depressed"] for r in rows]
-    pred = [int(v > 0.5) for v in p]
+    pred = [int(v >= 0.5) for v in p]
     tp = sum(a and b for a, b in zip(y, pred))
     fp = sum((not a) and b for a, b in zip(y, pred))
     fn = sum(a and (not b) for a, b in zip(y, pred))
@@ -90,7 +92,7 @@ def compare_with_reference(rows: list[dict], reference: Path) -> dict:
     return {"n": len(common),
             "same_transcript": sum(r["transcript_sha256"] == ref[r["subject_id"]]["transcript_sha256"] for r in common),
             "max_abs_diff": max(diffs), "mean_abs_diff": sum(diffs) / len(diffs),
-            "decision_flips": sum((r["p_depressed"] > 0.5) != (ref[r["subject_id"]]["noul_depressed"] > 0.5)
+            "decision_flips": sum((r["p_depressed"] >= 0.5) != (ref[r["subject_id"]]["noul_depressed"] >= 0.5)
                                   for r in common)}
 
 
@@ -99,6 +101,31 @@ def lr_factor(step: int, total: int, warmup: int) -> float:
     if step < warmup:
         return (step + 1) / warmup
     return max(0.0, (total - step) / max(1, total - warmup))
+
+
+def lora_modules(names) -> dict[str, int]:
+    """How many modules of each projection carry an adapter."""
+    out: dict[str, int] = {}
+    for n in names:
+        if n.endswith(".lora_A"):
+            leaf = n.split(".")[-2]
+            out[leaf] = out.get(leaf, 0) + 1
+    return out
+
+
+def check_lora_modules(reached: dict, n_layers: int, layer_types: list[str], shared_kv: bool) -> None:
+    """Every MLP and every (non-linear) attention layer must be reached. Gemma 4 31B has no v_proj in its
+    full-attention layers; Qwen3.5's linear-attention layers have no self_attn."""
+    n_attn = n_layers - layer_types.count("linear_attention")
+    n_v = n_attn - (layer_types.count("full_attention") if shared_kv else 0)
+    want = {**dict.fromkeys(("gate_proj", "up_proj", "down_proj"), n_layers),
+            **dict.fromkeys(("q_proj", "k_proj", "o_proj"), n_attn), "v_proj": n_v}
+    if reached != want:
+        raise RuntimeError(f"LoRA reached {reached}, expected {want}.")
+
+
+def peak_gb(torch) -> list[float]:
+    return [round(torch.cuda.max_memory_allocated(i) / 1e9, 2) for i in range(torch.cuda.device_count())]
 
 
 def batches(indices: list[int], size: int) -> list[list[int]]:
@@ -159,10 +186,11 @@ def train(backend, subjects: list[dict], args, out: Path) -> dict:
         tr, dev, test = tr[:args.limit], dev[:args.limit], []
     peft_model = get_peft_model(backend.model, LoraConfig(
         r=16, lora_alpha=32, lora_dropout=0.05, bias="none", target_modules=LORA_TARGETS))
-    n_layers = backend.model.config.num_hidden_layers
-    n_lora = sum(1 for n, _ in backend.model.named_modules() if n.endswith("lora_A"))
-    if n_lora != 7 * n_layers:
-        raise RuntimeError(f"LoRA reached {n_lora} modules, expected {7 * n_layers}.")
+    text = backend.model.config.get_text_config()
+    reached = lora_modules(n for n, _ in backend.model.named_modules())
+    print(json.dumps({"lora_modules": reached}), flush=True)
+    check_lora_modules(reached, text.num_hidden_layers, list(getattr(text, "layer_types", None) or []),
+                       bool(getattr(text, "attention_k_eq_v", False)))
     backend.model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     params = [p for p in backend.model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=0.0)
@@ -182,8 +210,9 @@ def train(backend, subjects: list[dict], args, out: Path) -> dict:
             for g in opt.param_groups:
                 g["lr"] = args.lr * lr_factor(step, total, warmup)
             for i in group:
-                target = torch.tensor([tr[i]["label"]], device="cuda")
-                loss = torch.nn.functional.cross_entropy(backend.logits(inputs[i])[None], target)
+                logits = backend.logits(inputs[i])
+                target = torch.tensor([tr[i]["label"]], device=logits.device)
+                loss = torch.nn.functional.cross_entropy(logits[None], target)
                 if not torch.isfinite(loss):
                     raise RuntimeError("Non-finite loss.")
                 (loss / len(group)).backward()
@@ -197,7 +226,7 @@ def train(backend, subjects: list[dict], args, out: Path) -> dict:
         dev_nll = -sum(math.log(max(r["p_depressed"] if r["label"] else 1 - r["p_depressed"], 1e-12))
                        for r in dev_rows) / len(dev_rows)
         history.append({"epoch": epoch, "train_loss": sum(losses) / len(losses), "dev_nll": dev_nll, "dev": m,
-                        "seconds": time.time() - t0, "peak_gb": torch.cuda.max_memory_allocated() / 1e9})
+                        "seconds": time.time() - t0, "peak_gb": peak_gb(torch)})
         print(json.dumps(history[-1]), flush=True)
         (out / "history.json").write_text(json.dumps(history, indent=1))
         if best is None or m["macro_f1"] > best["dev"]["macro_f1"]:
@@ -226,6 +255,7 @@ def main(argv=None) -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("mode", choices=("zeroshot", "lora"))
     p.add_argument("--model", required=True)
+    p.add_argument("--backend", choices=("nemotron", "onejev", "strands", "pplx"), default="nemotron")
     p.add_argument("--manifest", type=Path, required=True)
     p.add_argument("--manifest-sha256", required=True)
     p.add_argument("--out", type=Path, required=True)
@@ -255,10 +285,14 @@ def main(argv=None) -> None:
     config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
     config.update(question=QUESTION, context=CONTEXT, versions={
         "torch": torch.__version__, "transformers": transformers.__version__, "peft": peft.__version__},
-        gpu=torch.cuda.get_device_name(0))
+        gpu=torch.cuda.get_device_name(0), n_gpus=torch.cuda.device_count())
     (args.out / "run_config.json").write_text(json.dumps(config, indent=1))
     t0 = time.time()
-    backend = Nemotron(args.model)
+    if args.backend == "nemotron":
+        backend = Nemotron(args.model)
+    else:
+        from experiments.decision_models.backends import BACKENDS
+        backend = BACKENDS[args.backend](args.model, build_request)
     load_s = time.time() - t0
     t0 = time.time()
     if args.mode == "zeroshot":
@@ -267,14 +301,19 @@ def main(argv=None) -> None:
         rows = score(backend, subjects)
         write_jsonl(args.out / "predictions.jsonl", rows)
         result = {"metrics": by_split(rows)}
+        if hasattr(backend, "verify"):
+            result["verify"] = backend.verify([s["transcript"] for s in subjects if s["split"] == "train"][:3])
         if args.reference:
             result["vs_pilot"] = compare_with_reference(rows, args.reference)
     else:
         result = train(backend, subjects, args, args.out)
     result.update(load_seconds=load_s, run_seconds=time.time() - t0,
-                  peak_gb=torch.cuda.max_memory_allocated() / 1e9)
+                  peak_gb=peak_gb(torch))
     (args.out / "summary.json").write_text(json.dumps(result, indent=1))
     print(json.dumps(result, indent=1), flush=True)
+    check = result.get("verify")
+    if check and check.get("mean_probability_gap", check["max_probability_gap"]) > MAX_VERIFY_GAP:
+        raise SystemExit(f"This path does not reproduce the released runtime: {check}")
 
 
 if __name__ == "__main__":
