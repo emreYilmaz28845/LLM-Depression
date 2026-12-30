@@ -31,6 +31,7 @@ from src.experiment_tracking.manifest_policy import (
 )
 from src.data.runtime import (
     build_examples,
+    is_turkish_joined_sets,
     filter_rows_by_subjects,
     load_audio_array,
     load_audio_spans_array,
@@ -805,6 +806,7 @@ def evaluate_examples(
     if (
         str(config.get("dataset", "")).lower() == "turkish"
         and is_turkish_question_conditioned_variant(config.get("dataset_variant"))
+        and not is_turkish_joined_sets(config)
         and mode in (PREDICTION_MODE_ORIGINAL_TEACHER_FORCED, PREDICTION_MODE_LIKELIHOOD)
     ):
         condition_values = {str(row.get("question_condition", "")).strip() for row in sample_rows}

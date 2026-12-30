@@ -1,0 +1,38 @@
+schema_version: audiollm.experiment_group.v1
+group_id: exp-lora-v3-prompt-20261230
+title: Text LoRA trained with the zero-shot direct-label prompt (v3_decide)
+research_question: >-
+  What macro-F1 does the Qwen3.8-27B text LoRA model reach when it is trained and scored
+  with the same prompt text as the zero-shot and many-shot direct-label runs?
+dataset: daic, turkish
+baseline: >-
+  Campaign text_accum4w10_rerun_native_20261021 (prompt promptcontext_v1, seeds 7, 1337,
+  2024; seed-mean macro-F1 0.748 on the DAIC official test set and 0.743 fold-mean Turkish).
+treatment: >-
+  Prompt v3_decide, byte-identical to the zero-shot prompt, with the closed thinking block and
+  a fixed JSON opening before the label. Turkish has one example per participant with both
+  question sets in one transcript, instead of two examples whose margins are averaged.
+  Training settings, splits, seeds and the likelihood rule on the label tokens are unchanged.
+  In Turkish the epoch is still chosen on the reported fold (cv_protocol train_val), so the
+  result stays optimistic, and one epoch has half as many update steps as in the baseline.
+expected_seeds: [7, 1337, 2024]
+expected_folds: [0, 1, 2, 3, 4]
+primary_metric:
+  namespace: headline/binary_strict
+  name: macro_f1
+  backend: likelihood
+  aggregation: subject_level
+  evaluation_view: harmonized_all_windows_full_coverage
+runs:
+  - logical_run: daic_text_lora_v3decide
+    dataset: daic
+    modality: text_only
+    config: configs/experiments/text_accum4/daic_text_only_harmonized_selmacrof1_likelihood_v1_accum4w10_v3decide.yaml
+    folds: [0]
+    endpoint: official_test_partition
+  - logical_run: turkish_text_lora_v3decide
+    dataset: turkish
+    modality: text_only
+    config: configs/experiments/text_accum4/turkish_pooled_t17_text_only_harmonized_selmacrof1_likelihood_v1_qwen38_27b_accum4w10_v3decide.yaml
+    folds: [0, 1, 2, 3, 4]
+    endpoint: outer_fold_validation_partition

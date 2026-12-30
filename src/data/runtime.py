@@ -24,6 +24,7 @@ from src.data.emotion import (
 from src.data.prompt_context import (
     LEGACY_QUESTION_CONTEXT_SENTENCES,
     resolve_question_context_sentences,
+    resolve_assistant_prefix,
     resolve_system_prompt,
     resolve_translation_notice,
 )
@@ -248,6 +249,7 @@ def build_prompt_text(
     use_audio: bool,
     emotion_captions: list[str | None] | None = None,
     audio_placeholder: str = AUDIO_PLACEHOLDER,
+    assistant_prefix: str = "",
 ) -> str:
     if use_audio and num_audios:
         if emotion_captions is not None:
@@ -266,7 +268,7 @@ def build_prompt_text(
     return (
         f"<|im_start|>system\n{system_prompt}<|im_end|>\n"
         f"<|im_start|>user\n{user_text}<|im_end|>\n"
-        "<|im_start|>assistant\n"
+        f"<|im_start|>assistant\n{assistant_prefix}"
     )
 
 
@@ -415,6 +417,7 @@ def _base_example_from_row(
         num_audios=1 if use_audio else 0,
         use_audio=use_audio,
         audio_placeholder=resolve_audio_placeholder(config),
+        assistant_prefix=resolve_assistant_prefix(config),
     )
     example = {
         "dataset": row["dataset"],
@@ -533,6 +536,7 @@ def _build_subject_level_text_only_examples(
             user_text=user_text,
             num_audios=0,
             use_audio=False,
+            assistant_prefix=resolve_assistant_prefix(config),
         )
         examples.append(
             {
@@ -626,6 +630,27 @@ def _is_turkish_pooled_text_only(config: dict[str, Any]) -> bool:
     )
 
 
+TURKISH_JOINED_SETS_LAYOUT = "joined_sets"
+TURKISH_JOINED_SET_TITLES = (
+    ("pos_only_t17", "Positive question set"),
+    ("negative_only_t17", "Negative question set"),
+)
+
+
+def is_turkish_joined_sets(config: dict[str, Any]) -> bool:
+    """One example per participant with both question sets in one transcript."""
+    layout = config.get("data", {}).get("turkish_pooled_text_layout")
+    if layout in (None, ""):
+        return False
+    if layout != TURKISH_JOINED_SETS_LAYOUT or not _is_turkish_pooled_text_only(config):
+        raise ValueError(
+            f"Unsupported data.turkish_pooled_text_layout={layout!r} for this config."
+        )
+    if config.get("evaluation", {}).get("subject_score_aggregation"):
+        raise ValueError("joined_sets has one row per participant; remove the pair aggregation.")
+    return True
+
+
 def _build_turkish_pooled_text_only_examples(
     manifest_rows: list[dict[str, Any]],
     config: dict[str, Any],
@@ -671,6 +696,37 @@ def _build_turkish_pooled_text_only_examples(
             raise ValueError(
                 f"Turkish pooled text-only subject {subject_id!r} has inconsistent labels."
             )
+        if is_turkish_joined_sets(config):
+            parts = []
+            for condition, title in TURKISH_JOINED_SET_TITLES:
+                text = _harmonized_subject_transcripts(
+                    _ordered_subject_rows(by_condition[condition]), "turkish"
+                ).get(subject_id, "").strip()
+                if not text:
+                    raise ValueError(
+                        f"Turkish pooled text-only condition {condition!r} has no "
+                        f"transcript for subject {subject_id!r}."
+                    )
+                parts.append(f"[{title}]\n{text}")
+            source = dict(by_condition["pos_only_t17"][0])
+            source.update(
+                {
+                    "sample_id": subject_id,
+                    "subject_id": subject_id,
+                    "transcript": "\n\n".join(parts),
+                    "dataset_variant": "both_sets_t17",
+                    "response_id": "",
+                    "prompt_id": "",
+                    "question_id": "",
+                }
+            )
+            example, transcript_log = _base_example_from_row(source, config, transcript_max_chars)
+            if transcript_log:
+                raise ValueError("joined_sets does not allow transcript truncation.")
+            example["question_condition"] = "both_sets_t17"
+            example["response_id"] = ""
+            examples.append(example)
+            continue
         for condition in ("pos_only_t17", "negative_only_t17"):
             condition_rows = _ordered_subject_rows(by_condition[condition])
             transcripts = _harmonized_subject_transcripts(condition_rows, "turkish")

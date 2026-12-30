@@ -100,6 +100,29 @@ TURKISH_POOLED_CONTEXT = (
     "participant has one study label across both sets. The study label is BDI ≥ 17."
 )
 
+# Direct-label prompt of the zero-shot / many-shot runs (experiments/manyshot_qwen_explain/
+# prompt_v3.py, system_prompt_decide(dataset, 0)), copied verbatim so LoRA can be trained
+# on the same text. It is text-only and replaces the whole system prompt.
+V3_DECIDE_VERSION = "v3_decide"
+V3_DECIDE_CONTEXTS = {
+    "daic": (
+        "Each transcript contains only the participant's side of an English semi-structured clinical "
+        "interview with the virtual interviewer Ellie (DAIC-WOZ). It mixes everyday conversation with "
+        "questions about mood, sleep, diagnosis, and treatment. Labels come from the PHQ-8 "
+        "questionnaire: Depressed means PHQ-8 >= 10."
+    ),
+    "turkish_pooled": (
+        "Each transcript contains a participant's spoken answers, in Turkish, to two question sets: a "
+        "positive set and a negative set. The sets concern positive or negative material; the framing "
+        "of a set is not the participant's label. The exact question text is not available. Each "
+        "participant has one label across both sets. Labels come from the Beck Depression Inventory: "
+        "Depressed means BDI >= 17."
+    ),
+}
+# The closed thinking block is what the chat template adds with enable_thinking=False. The
+# JSON opening is fixed, so training and likelihood scoring cover only the label tokens.
+V3_DECIDE_ASSISTANT_PREFIX = '<think>\n\n</think>\n\n{"label": "'
+
 # ``default`` is the wording used unless the resolved input modality overrides it.
 DATASET_CONTEXT_BLOCKS: dict[str, dict[str, dict[str, str]]] = {
     PROMPT_CONTEXT_VERSION: {
@@ -111,7 +134,10 @@ DATASET_CONTEXT_BLOCKS: dict[str, dict[str, dict[str, str]]] = {
         },
         "cmdc": {"default": CMDC_CONTEXT},
         "turkish_pooled": {"default": TURKISH_POOLED_CONTEXT},
-    }
+    },
+    V3_DECIDE_VERSION: {
+        key: {INPUT_MODALITY_TEXT_ONLY: text} for key, text in V3_DECIDE_CONTEXTS.items()
+    },
 }
 
 # The shared instruction is version-wide, so the modality override lives beside it
@@ -233,9 +259,24 @@ def resolve_system_prompt(config: dict[str, Any]) -> str:
         return inline
     modality = resolve_input_modality(config)
     key = resolve_dataset_context_key(config)
+    if version == V3_DECIDE_VERSION:
+        return (
+            "You are assisting a research study on depression screening from interview transcripts. "
+            + _pick(DATASET_CONTEXT_BLOCKS[version][key], modality)
+            + "\n\nClassify the participant whose transcript follows.\n\n"
+            "Answer with exactly one JSON object and nothing else:\n"
+            '{"label": "Depressed" or "Non-depressed"}'
+        )
     instruction = _pick(SHARED_INSTRUCTION_OVERRIDES.get(version, {}), modality)
     context = _pick(DATASET_CONTEXT_BLOCKS[version][key], modality)
     return f"{instruction}\n\n{context}"
+
+
+def resolve_assistant_prefix(config: dict[str, Any]) -> str:
+    """Fixed text at the start of the assistant turn, before the label."""
+    if resolve_prompt_context_version(config) == V3_DECIDE_VERSION:
+        return V3_DECIDE_ASSISTANT_PREFIX
+    return ""
 
 
 def resolve_question_context_sentences(config: dict[str, Any]) -> dict[str, str]:
@@ -312,6 +353,7 @@ def prompt_context_record(config: dict[str, Any]) -> dict[str, Any]:
             resolve_dataset_context_key(config) if version is not None else None
         ),
         "question_context_version": question_context_version,
+        "assistant_prefix": resolve_assistant_prefix(config),
         "input_modality": resolve_input_modality(config),
         "system_prompt": system_prompt,
         "system_prompt_sha256": hashlib.sha256(
