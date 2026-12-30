@@ -1,7 +1,9 @@
 """Decision models on DAIC-WOZ transcripts: zero-shot scoring and LoRA fine-tuning, direct label only.
 
-One yes/no question per participant ("would this participant score PHQ-8 >= 10?"). The option with the
-higher probability wins, an exact tie counts as depressed (as in the pilot); no threshold is tuned. Question and state are the text of the 2026-12-17 pilot.
+One choice question per participant with the options Depressed and Non-depressed, in that order (``--reverse-options``
+swaps them). The option with the higher probability wins, an exact tie counts as depressed; no threshold is tuned.
+Guidance and question are the prompt of the Qwen3.8-27B LoRA runs. They go into the question, because some of these
+models are told to ignore instructions inside the state. ``--backend qwen`` scores Qwen3.8-27B with that prompt itself.
 
   zeroshot: score every participant with the released weights.
   lora:     train on the official train split (107), pick the epoch on the official dev split (35) by
@@ -14,6 +16,7 @@ model family: nemotron, onejev (Elephant-1, Bison-1), strands, pplx (see backend
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import math
@@ -21,10 +24,17 @@ import random
 import time
 from pathlib import Path
 
-CONTEXT = ("Semi-structured clinical interview (DAIC-WOZ), participant-only transcript. "
-           "Evaluate the participant's state over the last two weeks.")
-QUESTION = ("Based on the participant's current symptoms in the last two weeks described in this interview "
-            "transcript, would this participant score PHQ-8 >= 10 (Depressed)?")
+# System text and question of the Qwen3.8-27B DAIC text LoRA runs (promptcontext_v1), byte for byte.
+GUIDANCE = (
+    "You are classifying a participant's depression study label from the provided transcript. Use the recording "
+    "context below to interpret the input. Possible relevant signs include persistent low mood, loss of interest, "
+    "hopelessness, and changes in sleep or energy. A question's topic or a single phrase is not conclusive. The label "
+    "belongs to the participant, even when the input is only one session. Make a research label prediction, not a "
+    "clinical diagnosis.\n\nRecording context: This is an English semi-structured interview with the virtual "
+    "interviewer Ellie. It mixes everyday conversation with questions about mood, sleep, diagnosis, and treatment. "
+    "The study uses a PHQ-8 binary label associated with a threshold of 10.")
+QUESTION = "Based on the transcript, determine whether the subject is Depressed or Non-depressed."
+LABELS = ("Non-depressed", "Depressed")  # index = label id
 LORA_TARGETS = r"(?:model\.)?(?:language_model\.)?layers\.\d+\.(?:self_attn\.(?:q_proj|k_proj|v_proj|o_proj)|mlp\.(?:gate_proj|up_proj|down_proj))"
 MAX_VERIFY_GAP = 0.05  # bf16 kernel rounding moves probabilities by up to about .03
 SPLIT_SIZES = {"train": 107, "val": 35, "test": 47}
@@ -58,9 +68,18 @@ def load_subjects(manifest: Path) -> list[dict]:
     return sorted(subjects.values(), key=lambda s: (order[s["split"]], int(s["subject_id"])))
 
 
-def build_request(transcript: str) -> dict:
-    return {"state": {"context": CONTEXT, "transcript": transcript},
-            "questions": {"depressed": {"type": "noul", "instructions": QUESTION}}}
+def build_request(transcript: str, reverse: bool = False) -> dict:
+    options = LABELS if reverse else LABELS[::-1]
+    return {"state": {"transcript": transcript},
+            "questions": {"label": {"type": "choice", "instructions": f"{GUIDANCE}\n\n{QUESTION}",
+                                    "criteria": dict.fromkeys(options)}}}
+
+
+def option_index(options) -> list[int]:
+    """Positions of (Non-depressed, Depressed) among the rendered options."""
+    if sorted(options) != sorted(LABELS):
+        raise RuntimeError(f"Unexpected options {options}")
+    return [list(options).index(name) for name in LABELS]
 
 
 def metrics(rows: list[dict]) -> dict:
@@ -133,21 +152,22 @@ def batches(indices: list[int], size: int) -> list[list[int]]:
 
 
 class Nemotron:
-    def __init__(self, path: str):
+    def __init__(self, path: str, build_request):
         import torch
         from transformers import AutoModel, AutoTokenizer
-        self.torch = torch
+        self.torch, self.build_request = torch, build_request
         self.tokenizer = AutoTokenizer.from_pretrained(path)
         self.model = AutoModel.from_pretrained(path, trust_remote_code=True, dtype=torch.bfloat16).to("cuda")
         self.model.eval()
 
     def encode(self, transcript: str) -> dict:
-        (batch,) = self.model.prepare_decisions(build_request(transcript), tokenizer=self.tokenizer)
+        (batch,) = self.model.prepare_decisions(self.build_request(transcript), tokenizer=self.tokenizer)
+        self.pick = option_index(batch.questions[0]["options"])
         return batch.model_inputs
 
     def logits(self, inputs: dict):
-        """Two option logits in (non-depressed, depressed) order; the released temperature for noul is 1."""
-        return self.model(**inputs).float()
+        """Two option logits in (non-depressed, depressed) order; the released temperature for choice is 1."""
+        return self.model(**inputs).float()[self.pick]
 
 
 def score(backend, subjects: list[dict]) -> list[dict]:
@@ -255,7 +275,9 @@ def main(argv=None) -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("mode", choices=("zeroshot", "lora"))
     p.add_argument("--model", required=True)
-    p.add_argument("--backend", choices=("nemotron", "onejev", "strands", "pplx"), default="nemotron")
+    p.add_argument("--backend", choices=("nemotron", "onejev", "strands", "pplx", "qwen"), default="nemotron")
+    p.add_argument("--reverse-options", action="store_true", help="List Non-depressed first.")
+    p.add_argument("--adapter", help="qwen only: a LoRA adapter to score, to check this path against its recorded scores.")
     p.add_argument("--manifest", type=Path, required=True)
     p.add_argument("--manifest-sha256", required=True)
     p.add_argument("--out", type=Path, required=True)
@@ -268,6 +290,10 @@ def main(argv=None) -> None:
     p.add_argument("--limit", type=int, default=0, help="Smoke run: first N of train and dev, test never scored.")
     p.add_argument("--code-commit", default="unknown")
     args = p.parse_args(argv)
+    if args.backend == "qwen" and (args.mode != "zeroshot" or args.reverse_options):
+        raise SystemExit("The qwen backend only scores, with the fixed prompt.")
+    if args.adapter and args.backend != "qwen":
+        raise SystemExit("--adapter is for the qwen backend.")
     sha = sha256_file(args.manifest)
     if sha != args.manifest_sha256:
         raise SystemExit(f"Manifest sha256 is {sha}")
@@ -283,20 +309,26 @@ def main(argv=None) -> None:
     torch.manual_seed(args.seed)
     torch.cuda.manual_seed_all(args.seed)
     config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
-    config.update(question=QUESTION, context=CONTEXT, versions={
+    config.update(question=QUESTION, guidance=GUIDANCE, options=list(LABELS if args.reverse_options else LABELS[::-1]), versions={
         "torch": torch.__version__, "transformers": transformers.__version__, "peft": peft.__version__},
         gpu=torch.cuda.get_device_name(0), n_gpus=torch.cuda.device_count())
     (args.out / "run_config.json").write_text(json.dumps(config, indent=1))
     t0 = time.time()
+    request = functools.partial(build_request, reverse=args.reverse_options)
     if args.backend == "nemotron":
-        backend = Nemotron(args.model)
+        backend = Nemotron(args.model, request)
+    elif args.backend == "qwen":
+        from experiments.decision_models.backends import Qwen
+        backend = Qwen(args.model, GUIDANCE, QUESTION, LABELS, args.adapter)
     else:
         from experiments.decision_models.backends import BACKENDS
-        backend = BACKENDS[args.backend](args.model, build_request)
+        backend = BACKENDS[args.backend](args.model, request)
     load_s = time.time() - t0
     t0 = time.time()
     if args.mode == "zeroshot":
-        if args.limit:
+        if args.adapter:
+            subjects = [s for s in subjects if s["split"] == "test"]  # the adapter was fitted on train and dev
+        elif args.limit:
             subjects = [s for s in subjects if s["split"] == "train"][:args.limit]
         rows = score(backend, subjects)
         write_jsonl(args.out / "predictions.jsonl", rows)

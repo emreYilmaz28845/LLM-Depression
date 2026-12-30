@@ -77,3 +77,32 @@ def test_reference_comparison(tmp_path):
     c = rd.compare_with_reference([row(1, .45)], f)
     assert c["decision_flips"] == 1 and c["same_transcript"] == 1
     assert c["max_abs_diff"] == pytest.approx(.15)
+
+
+def test_prompt_is_the_qwen_lora_prompt():
+    from src.data.runtime import render_user_prompt_text
+    from src.data.prompt_context import resolve_system_prompt
+    from src.utils import load_yaml
+    config = load_yaml("configs/main/daic_text_only_harmonized_selmacrof1_likelihood_v1_promptcontext_v1_qwen38_27b.yaml")
+    assert resolve_system_prompt(config) == rd.GUIDANCE
+
+    from experiments.decision_models.backends import Qwen
+
+    class Tokenizer:
+        def apply_chat_template(self, messages, **kwargs):
+            return messages
+    q = Qwen.__new__(Qwen)
+    q.tokenizer, q.system, q.question, q.labels = Tokenizer(), rd.GUIDANCE, rd.QUESTION, rd.LABELS
+    system, user = q.prompt("hello there")
+    assert system["content"] == rd.GUIDANCE
+    assert user["content"] == render_user_prompt_text(config, "hello there")
+
+
+def test_request_options_and_index():
+    first = list(rd.build_request("x")["questions"]["label"]["criteria"])
+    swapped = list(rd.build_request("x", reverse=True)["questions"]["label"]["criteria"])
+    assert first == ["Depressed", "Non-depressed"] and swapped == first[::-1]
+    assert [first[i] for i in rd.option_index(first)] == list(rd.LABELS)
+    assert [swapped[i] for i in rd.option_index(swapped)] == list(rd.LABELS)
+    with pytest.raises(RuntimeError):
+        rd.option_index(["yes", "no"])

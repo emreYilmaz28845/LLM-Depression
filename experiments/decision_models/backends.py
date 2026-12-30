@@ -14,6 +14,8 @@ import json
 import threading
 from pathlib import Path
 
+from experiments.decision_models.run_decision import option_index
+
 GOLDEN_MAX_TOKENS = 6000
 
 
@@ -57,15 +59,14 @@ class OneJev:
         calibration = Path(path) / "calibration.json"
         self.temperature = 1.0
         if calibration.exists():
-            self.temperature = engine.Calibration.load(calibration).temperature("noul", 2)
+            self.temperature = engine.Calibration.load(calibration).temperature("choice", 2)
 
     def _rendered(self, transcript: str):
         from qev.schema import SystemOneRequest
         request = SystemOneRequest(**self.build_request(transcript))
         ((qid, question),) = request.questions.items()
         rendered = self.engine.render_question(qid, question, style=self.reference.style)
-        if rendered.labels != ["yes", "no"]:
-            raise RuntimeError(f"Unexpected options {rendered.labels}")
+        self.pick = option_index(rendered.labels)
         return request.state, rendered
 
     def encode(self, transcript: str) -> dict:
@@ -77,15 +78,14 @@ class OneJev:
         ids, n = inputs["input_ids"], inputs["input_ids"].shape[1]
         with self.ro.blocks(self.ro.block_ids([inputs["prefix"]], [n], n, self.device)):
             out = self.model(input_ids=ids, attention_mask=self.torch.ones_like(ids), use_cache=False, logits_to_keep=1)
-        yes, no = self.reference.slot_ids[:2]
-        return out.logits[0, -1][[no, yes]].float() / self.temperature
+        return out.logits[0, -1][[self.reference.slot_ids[i] for i in self.pick]].float() / self.temperature
 
     def verify(self, transcripts: list[str]) -> dict:
         gaps = []
         for t in transcripts:
             state, rendered = self._rendered(t)
             (ref,) = self.reference._run_sequential(state, [rendered])
-            want = (self.torch.tensor(ref.logits[::-1]) / self.temperature).softmax(-1)
+            want = (self.torch.tensor([ref.logits[i] for i in self.pick]) / self.temperature).softmax(-1)
             with self.torch.inference_mode():
                 got = self.logits(self.encode(t)).softmax(-1)
             gaps.append(max_probability_gap(got, want))
@@ -110,10 +110,8 @@ class Strands:
     def encode(self, transcript: str) -> dict:
         request = self.core.Request.model_validate(self.build_request(transcript))
         (q,) = self.core.render(request, self.tokenizer, max_length=self.config.max_length_validated).questions.values()
-        if q.options != ("false", "true"):
-            raise RuntimeError(f"Unexpected options {q.options}")
         return {"input_ids": self.torch.tensor([q.state_ids + q.question_ids], device=self.device),
-                "state": len(q.state_ids), "options": 2}
+                "state": len(q.state_ids), "options": 2, "pick": option_index(q.options)}
 
     def logits(self, inputs: dict):
         ids = inputs["input_ids"]
@@ -121,7 +119,8 @@ class Strands:
         hidden = self.runtime._decode(ids, self.split(inputs["state"]), positions)[0, -1]
         z = (self.weight[:inputs["options"]].to(hidden.device) @ hidden.to(self.torch.bfloat16)).float()
         cap = self.config.final_logit_softcapping
-        return self.torch.tanh(z / cap) * cap / self.config.temperature
+        z = self.torch.tanh(z / cap) * cap / self.config.temperature
+        return z[inputs["pick"]] if "pick" in inputs else z
 
     def verify(self, transcripts: list[str]) -> dict:
         """The checkpoint's own golden vectors: text-only yes/no and other questions, up to 60 of them."""
@@ -184,7 +183,8 @@ class Pplx:
     def _chunk(self, transcript: str):
         (chunk,) = self.encoder.plan(self.build_request(transcript), 32768, "separate")
         if chunk.counts != (2,):
-            raise RuntimeError("Expected one yes/no question")
+            raise RuntimeError("Expected one question with two options")
+        self.pick = option_index(self.protocol.options(self.build_request(transcript)["questions"]["label"])[0])
         return chunk
 
     def encode(self, transcript: str) -> dict:
@@ -195,17 +195,61 @@ class Pplx:
     def logits(self, inputs: dict):
         kwargs = {k: v for k, v in inputs.items() if k != "marker"}
         hidden = self.model(**kwargs, use_cache=False).last_hidden_state[0, inputs["marker"]]
-        return self.readout(hidden)[:2].float() / self.temperature
+        return self.readout(hidden)[self.pick].float() / self.temperature
 
     def verify(self, transcripts: list[str]) -> dict:
         gaps = []
         for t in transcripts:
             ((ref,),) = self.reference.reference_logits([self._chunk(t)])
-            want = (self.torch.tensor(ref) / self.temperature).softmax(-1)
+            want = (self.torch.tensor([float(ref[i]) for i in self.pick]) / self.temperature).softmax(-1)
             with self.torch.inference_mode():
                 got = self.logits(self.encode(t)).softmax(-1)
             gaps.append(max_probability_gap(got, want))
         return {"against": "released reference path", "n": len(gaps), "max_probability_gap": max(gaps)}
+
+
+class Qwen:
+    """Qwen3.8-27B with the prompt of its DAIC LoRA runs: the log-probability of each label text after the prompt,
+    summed over the label's tokens. The LoRA evaluator averages instead; divide by ``label_tokens`` to compare."""
+
+    def __init__(self, path: str, system: str, question: str, labels, adapter: str | None = None):
+        import torch
+        from transformers import AutoTokenizer, Qwen3_5ForConditionalGeneration
+        self.torch, self.system, self.question, self.labels = torch, system, question, labels
+        self.tokenizer = AutoTokenizer.from_pretrained(path)
+        self.model, info = Qwen3_5ForConditionalGeneration.from_pretrained(
+            path, dtype=torch.bfloat16, attn_implementation="sdpa", device_map=placement(), output_loading_info=True)
+        if info["missing_keys"]:
+            raise RuntimeError(f"Missing weights: {sorted(info['missing_keys'])[:5]}")
+        if adapter:
+            from peft import PeftModel
+            self.model = PeftModel.from_pretrained(self.model, adapter)
+        self.model.eval()
+        self.device = self.model.get_input_embeddings().weight.device
+
+    def prompt(self, transcript: str) -> str:
+        user = (f"The transcript of the subject's speech is:\n{transcript}\n\n{self.question}\n"
+                f"Answer with exactly one label: {self.labels[1]} or {self.labels[0]}.")
+        return self.tokenizer.apply_chat_template(
+            [{"role": "system", "content": self.system}, {"role": "user", "content": user}],
+            tokenize=False, add_generation_prompt=True, enable_thinking=False)
+
+    def encode(self, transcript: str) -> dict:
+        text = self.prompt(transcript)
+        ids = self.tokenizer(text)["input_ids"]
+        full = [self.tokenizer(text + label)["input_ids"] for label in self.labels]
+        if any(f[:len(ids)] != ids for f in full):
+            raise RuntimeError("A label changes the tokens of the prompt.")
+        return {"input_ids": self.torch.tensor([ids], device=self.device), "full": full}
+
+    def logits(self, inputs: dict):
+        n, out = inputs["input_ids"].shape[1], []
+        for ids in inputs["full"]:
+            ids = self.torch.tensor([ids], device=self.device)
+            k = ids.shape[1] - n
+            z = self.model(input_ids=ids, use_cache=False, logits_to_keep=k + 1).logits[0, :-1].float().log_softmax(-1)
+            out.append(z.gather(-1, ids[0, n:, None].to(z.device)).sum())
+        return self.torch.stack(out)
 
 
 BACKENDS = {"onejev": OneJev, "strands": Strands, "pplx": Pplx}
