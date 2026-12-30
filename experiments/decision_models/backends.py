@@ -170,11 +170,10 @@ class Pplx:
             raise RuntimeError(f"Missing weights: {sorted(info['missing_keys'])[:5]}")
         self.model.eval()
         self.device = self.model.get_input_embeddings().weight.device
-        last = self.model.language_model.norm.weight.device
         self.readout = torch.nn.Linear(self.model.config.text_config.hidden_size, protocol.MAX_OPTIONS, bias=False,
                                        dtype=torch.bfloat16)
         self.readout.load_state_dict(load_file(str(root / "readout.safetensors")))
-        self.readout.requires_grad_(False).to(last)
+        self.readout.requires_grad_(False).to(self.device)  # a split model returns its output on the input device
         pm.enable_noncausal_full_attention(self.model.language_model)
         # The released Decider, without its own loader, as the reference in verify().
         d = pm.Decider.__new__(pm.Decider)
