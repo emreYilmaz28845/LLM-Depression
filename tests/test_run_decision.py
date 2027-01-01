@@ -106,3 +106,11 @@ def test_request_options_and_index():
     assert [swapped[i] for i in rd.option_index(swapped)] == list(rd.LABELS)
     with pytest.raises(RuntimeError):
         rd.option_index(["yes", "no"])
+
+
+def test_v3_instructions_are_the_paper_prompt():
+    from experiments.manyshot_qwen_explain.prompt_v3 import DECIDE_FORMAT, system_prompt_decide
+    text = rd.build_request("x", prompt="v3_decide")["questions"]["label"]["instructions"]
+    assert text + "\n\n" + DECIDE_FORMAT == system_prompt_decide("daic", 0)
+    assert text.endswith("Classify the participant whose transcript follows.") and "JSON" not in text
+    assert rd.build_request("x")["questions"]["label"]["instructions"] == f"{rd.GUIDANCE}\n\n{rd.QUESTION}"

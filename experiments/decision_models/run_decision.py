@@ -2,8 +2,10 @@
 
 One choice question per participant with the options Depressed and Non-depressed, in that order (``--reverse-options``
 swaps them). The option with the higher probability wins, an exact tie counts as depressed; no threshold is tuned.
-Guidance and question are the prompt of the Qwen3.8-27B LoRA runs. They go into the question, because some of these
-models are told to ignore instructions inside the state. ``--backend qwen`` scores Qwen3.8-27B with that prompt itself.
+``--prompt`` picks the instruction text: ``v3_decide`` is the direct-label zero-shot prompt of the paper without its JSON
+answer format, ``promptcontext_v1`` the older prompt of the Qwen3.8-27B LoRA runs. The text goes into the question,
+because some of these models are told to ignore instructions inside the state. ``--backend qwen`` scores Qwen3.8-27B
+with promptcontext_v1 itself.
 
   zeroshot: score every participant with the released weights.
   lora:     train on the official train split (107), pick the epoch on the official dev split (35) by
@@ -24,6 +26,8 @@ import random
 import time
 from pathlib import Path
 
+from experiments.manyshot_qwen_explain.prompt_v3 import DECIDE_FORMAT, system_prompt_decide
+
 # System text and question of the Qwen3.8-27B DAIC text LoRA runs (promptcontext_v1), byte for byte.
 GUIDANCE = (
     "You are classifying a participant's depression study label from the provided transcript. Use the recording "
@@ -35,6 +39,17 @@ GUIDANCE = (
     "The study uses a PHQ-8 binary label associated with a threshold of 10.")
 QUESTION = "Based on the transcript, determine whether the subject is Depressed or Non-depressed."
 LABELS = ("Non-depressed", "Depressed")  # index = label id
+
+
+def v3_instructions() -> str:
+    """The paper's v3_decide prompt for DAIC; the options of the question replace the JSON answer format."""
+    text, sep, rest = system_prompt_decide("daic", 0).partition("\n\n" + DECIDE_FORMAT)
+    if not sep or rest:
+        raise RuntimeError("v3_decide no longer ends with its answer format.")
+    return text
+
+
+INSTRUCTIONS = {"promptcontext_v1": f"{GUIDANCE}\n\n{QUESTION}", "v3_decide": v3_instructions()}
 LORA_TARGETS = r"(?:model\.)?(?:language_model\.)?layers\.\d+\.(?:self_attn\.(?:q_proj|k_proj|v_proj|o_proj)|mlp\.(?:gate_proj|up_proj|down_proj))"
 MAX_VERIFY_GAP = 0.05  # bf16 kernel rounding moves probabilities by up to about .03
 SPLIT_SIZES = {"train": 107, "val": 35, "test": 47}
@@ -68,10 +83,10 @@ def load_subjects(manifest: Path) -> list[dict]:
     return sorted(subjects.values(), key=lambda s: (order[s["split"]], int(s["subject_id"])))
 
 
-def build_request(transcript: str, reverse: bool = False) -> dict:
+def build_request(transcript: str, reverse: bool = False, prompt: str = "promptcontext_v1") -> dict:
     options = LABELS if reverse else LABELS[::-1]
     return {"state": {"transcript": transcript},
-            "questions": {"label": {"type": "choice", "instructions": f"{GUIDANCE}\n\n{QUESTION}",
+            "questions": {"label": {"type": "choice", "instructions": INSTRUCTIONS[prompt],
                                     "criteria": dict.fromkeys(options)}}}
 
 
@@ -276,6 +291,7 @@ def main(argv=None) -> None:
     p.add_argument("mode", choices=("zeroshot", "lora"))
     p.add_argument("--model", required=True)
     p.add_argument("--backend", choices=("nemotron", "onejev", "strands", "pplx", "qwen"), default="nemotron")
+    p.add_argument("--prompt", choices=tuple(INSTRUCTIONS), required=True)
     p.add_argument("--reverse-options", action="store_true", help="List Non-depressed first.")
     p.add_argument("--adapter", help="qwen only: a LoRA adapter to score, to check this path against its recorded scores.")
     p.add_argument("--manifest", type=Path, required=True)
@@ -290,8 +306,8 @@ def main(argv=None) -> None:
     p.add_argument("--limit", type=int, default=0, help="Smoke run: first N of train and dev, test never scored.")
     p.add_argument("--code-commit", default="unknown")
     args = p.parse_args(argv)
-    if args.backend == "qwen" and (args.mode != "zeroshot" or args.reverse_options):
-        raise SystemExit("The qwen backend only scores, with the fixed prompt.")
+    if args.backend == "qwen" and (args.mode != "zeroshot" or args.reverse_options or args.prompt != "promptcontext_v1"):
+        raise SystemExit("The qwen backend only scores, with promptcontext_v1.")
     if args.adapter and args.backend != "qwen":
         raise SystemExit("--adapter is for the qwen backend.")
     sha = sha256_file(args.manifest)
@@ -309,12 +325,12 @@ def main(argv=None) -> None:
     torch.manual_seed(args.seed)
     torch.cuda.manual_seed_all(args.seed)
     config = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
-    config.update(question=QUESTION, guidance=GUIDANCE, options=list(LABELS if args.reverse_options else LABELS[::-1]), versions={
+    config.update(instructions=INSTRUCTIONS[args.prompt], options=list(LABELS if args.reverse_options else LABELS[::-1]), versions={
         "torch": torch.__version__, "transformers": transformers.__version__, "peft": peft.__version__},
         gpu=torch.cuda.get_device_name(0), n_gpus=torch.cuda.device_count())
     (args.out / "run_config.json").write_text(json.dumps(config, indent=1))
     t0 = time.time()
-    request = functools.partial(build_request, reverse=args.reverse_options)
+    request = functools.partial(build_request, reverse=args.reverse_options, prompt=args.prompt)
     if args.backend == "nemotron":
         backend = Nemotron(args.model, request)
     elif args.backend == "qwen":
